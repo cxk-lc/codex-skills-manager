@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { crc32 } from 'node:zlib';
+import { prepareSource, searchHub } from '../skills-manager/server/sources.mjs';
+
+const description = 'Source adapter test fixture.';
+const skill = (name, version = '1.2.0') => [
+  '---', 'name: ' + name, 'description: ' + description, 'metadata:', '  version: ' + version, '---', '', '# Sample', '',
+].join('\n');
+
+function zipOf(entries) {
+  const locals = [];
+  const central = [];
+  let offset = 0;
+  for (const [entryName, entryBody, mode = 0x81a4] of entries) {
+    const name = Buffer.from(entryName);
+    const body = Buffer.from(entryBody);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt32LE(crc32(body), 14);
+    local.writeUInt32LE(body.length, 18);
+    local.writeUInt32LE(body.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, body);
+
+    const directory = Buffer.alloc(46);
+    directory.writeUInt32LE(0x02014b50);
+    directory.writeUInt16LE(0x0314, 4);
+    local.copy(directory, 6, 4);
+    directory.writeUInt32LE((mode << 16) >>> 0, 38);
+    directory.writeUInt32LE(offset, 42);
+    central.push(directory, name);
+    offset += local.length + name.length + body.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(central.reduce((count, chunk) => count + chunk.length, 0), 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...central, end]);
+}
+
+test('local preview snapshots files and fingerprints changes to references', async t => {
+  const folder = await mkdtemp(path.join(tmpdir(), 'codex-source-test-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  await mkdir(path.join(folder, 'references'));
+  await writeFile(path.join(folder, 'SKILL.md'), skill('sample', '1.0'));
+  const reference = path.join(folder, 'references', 'guide.md');
+  await writeFile(reference, '版本一');
+  const prepared = await prepareSource({ kind: 'local', input: folder });
+  t.after(prepared.dispose);
+  const [candidate] = prepared.candidates;
+  assert.equal(candidate.key, '.');
+  assert.equal(candidate.version, '1.0');
+  assert.match(candidate.revision, /^[a-f0-9]{64}$/);
+  await writeFile(reference, '版本二');
+  assert.equal(await readFile(path.join(candidate.root, 'references', 'guide.md'), 'utf8'), '版本一');
+  const replay = await prepareSource(candidate.source);
+  t.after(replay.dispose);
+  assert.notEqual(replay.candidates[0].revision, candidate.revision);
+});
+
+test('SkillHub search keeps canonical publishers distinct', async t => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url.hostname, 'api.skillhub.cn');
+    assert.equal(url.pathname, '/api/skills');
+    assert.equal(url.searchParams.get('keyword'), '可视化工具');
+    assert.equal(url.searchParams.get('page'), '2');
+    return Response.json({ code: 0, data: { total: 51, skills: ['first', 'second'].map(handle => ({
+      slug: 'sample', name: 'Sample', description_zh: '说明', version: '1.0.0', namespace: { handle, publicSlug: 'sample' },
+    })) } });
+  });
+  const result = await searchHub('可视化工具', 2);
+  assert.deepEqual(result.items.map(item => item.input), ['@first/sample', '@second/sample']);
+  assert.equal(result.items[0].description, '说明');
+  assert.equal(result.hasMore, true);
+});
+
+test('SkillHub pins the previewed publisher and version across redirects and replays', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push([url, options]);
+    if (url.pathname === '/api/v1/skills/sample') return Response.json({
+      namespace: { canonicalName: '@publisher/sample' }, latestVersion: { version: '2.0.0' },
+    });
+    if (url.pathname === '/api/v1/download') {
+      return new Response(null, {
+        status: 302, headers: { location: 'https://skillhub-123.cos.accelerate.myqcloud.com/safe.zip' },
+      });
+    }
+    return new Response(zipOf([['sample-v1/SKILL.md', skill('sample')]]));
+  });
+  const original = await prepareSource({ kind: 'skillhub', input: 'https://skillhub.cn/skills/sample', version: '1.0.0' });
+  t.after(original.dispose);
+  const [candidate] = original.candidates;
+  assert.equal(candidate.declaredVersion, '1.2.0');
+  assert.equal(candidate.version, '1.0.0');
+  assert.equal(candidate.source.input, '@publisher/sample');
+  assert.equal(candidate.source.key, '.');
+  assert.equal(calls[1][0].searchParams.get('slug'), '@publisher/sample');
+  assert.equal(calls[1][0].searchParams.get('version'), '1.0.0');
+  assert.equal(calls[2][1].headers['X-API-Key'], undefined);
+
+  const updated = await prepareSource(candidate.source);
+  t.after(updated.dispose);
+  assert.equal(calls[3][0].searchParams.get('namespace'), 'publisher');
+  assert.equal(calls[4][0].searchParams.get('version'), '2.0.0');
+  assert.equal(updated.candidates[0].revision, '@publisher/sample@2.0.0');
+});
+
+test('SkillHub rejects archives with escape paths, streams, links and case collisions', async t => {
+  for (const [name, invalid, message] of [
+    ['traversal', [['../unsafe.txt', 'data']], /invalid relative path/],
+    ['alternate stream', [['file.txt:stream', 'data']], /无法安全写入/],
+    ['symbolic link', [['unsafe', 'target', 0xa1ff]], /符号链接/],
+    ['case collision', [['ref.md', 'a'], ['REF.md', 'b']], /大小写冲突/],
+  ]) {
+    await t.test(name, async t => {
+      t.mock.method(globalThis, 'fetch', async url => url.pathname === '/api/v1/download'
+        ? new Response(zipOf([['SKILL.md', skill('sample')], ...invalid]))
+        : Response.json({ namespace: { canonicalName: '@publisher/sample' }, latestVersion: { version: '1.0.0' } }));
+      await assert.rejects(() => prepareSource({ kind: 'skillhub', input: '@publisher/sample' }), message);
+    });
+  }
+});
+
+test('GitHub pinned directory and SKILL.md links stage a skill and retain its repository path', async t => {
+  const sha = '29fa4496481f2bf9e08914ef18de2a1783b35697';
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url.href, 'https://codeload.github.com/owner/repo/zip/' + sha);
+    return new Response(zipOf([
+      ['repo-' + sha + '/skills/sample/SKILL.md', skill('sample')],
+      ['repo-' + sha + '/skills/other/SKILL.md', skill('other')],
+    ]));
+  });
+  for (const pointer of ['tree/' + sha + '/skills/sample', 'blob/' + sha + '/skills/sample/SKILL.md']) {
+    const prepared = await prepareSource({ kind: 'github', input: 'https://github.com/owner/repo/' + pointer });
+    t.after(prepared.dispose);
+    assert.deepEqual(prepared.candidates.map(row => row.name), ['sample']);
+    assert.equal(prepared.candidates[0].revision, sha);
+    assert.equal(prepared.candidates[0].key, 'skills/sample');
+  }
+
+  const collection = await prepareSource({
+    kind: 'github', input: 'https://github.com/owner/repo/tree/' + sha + '/skills',
+  });
+  t.after(collection.dispose);
+  assert.deepEqual(collection.candidates.map(row => row.name), ['other', 'sample']);
+  const replay = await prepareSource(collection.candidates[1].source);
+  t.after(replay.dispose);
+  assert.deepEqual(replay.candidates.map(row => row.name), ['sample']);
+});
