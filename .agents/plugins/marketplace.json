@@ -1,0 +1,15 @@
+{
+  "name": "createinstaller-local",
+  "interface": {
+    "displayName": "Codex 技能管理器"
+  },
+  "plugins": [
+    {
+      "name": "skills-manager",
+      "source": {
+        "source": "local",
+        "path": "./skills-manager"
+      }
+    }
+  ]
+}

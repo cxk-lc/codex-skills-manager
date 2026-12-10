@@ -1,0 +1,23 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "skills-manager",
+  "version": "0.1.0",
+  "description": "在 Windows 本机的可视化面板中安装、更新和配置 Codex Skill。",
+  "author": {
+    "name": "CreateInstaller"
+  },
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "Codex 技能管理器",
+        "shortDescription": "可视化安装和管理本地 Skill",
+        "longDescription": "从 GitHub、SkillHub 或本地目录安装和更新个人及项目 Skill，并配置每项技能的调用方式。",
+        "developerName": "CreateInstaller",
+        "category": "Developer Tools",
+        "capabilities": ["Interactive"],
+        "defaultPrompt": "打开技能管理器。调用 open_skill_manager 时，如果当前聊天有项目目录，请传入它的绝对路径，否则只打开个人技能。"
+      }
+    }
+  }
+}

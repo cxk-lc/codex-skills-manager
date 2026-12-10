@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex 技能管理器</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { margin: 0; font: 14px/1.5 system-ui, sans-serif; color: CanvasText; }
+    main { padding: 14px; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: 12px; }
+    h2 { margin: 0 0 4px; font-size: 16px; }
+    p { margin: 4px 0 12px; color: color-mix(in srgb, CanvasText 72%, transparent); }
+    button { padding: 6px 12px; border: 1px solid currentColor; border-radius: 6px; font: inherit; cursor: pointer; }
+    input { box-sizing: border-box; width: 100%; margin-top: 8px; padding: 6px; border: 1px solid color-mix(in srgb, CanvasText 28%, transparent); border-radius: 6px; font: 12px ui-monospace, monospace; }
+  </style>
+</head>
+<body>
+  <main>
+    <h2>Codex 技能管理器</h2>
+    <p id="status" aria-live="polite">正在准备本机面板…</p>
+    <button id="open" type="button" disabled>打开面板</button>
+    <input id="url" readonly hidden aria-label="本机面板链接">
+  </main>
+  <script>
+    const button = document.getElementById('open');
+    const url = document.getElementById('url');
+    const status = document.getElementById('status');
+    let hostOrigin = '*';
+    let nextId = 1;
+    let openRequest;
+    function send(payload) {
+      window.parent.postMessage({ jsonrpc: '2.0', ...payload }, hostOrigin);
+    }
+    window.addEventListener('message', (event) => {
+      if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return;
+      if (hostOrigin !== '*' && event.origin !== hostOrigin) return;
+      const message = event.data;
+      if (message.id === 1 && message.result) {
+        if (event.origin && event.origin !== 'null') hostOrigin = event.origin;
+        send({ method: 'ui/notifications/initialized' });
+      }
+      if (message.method === 'ui/notifications/tool-result') {
+        const result = message.params?.structuredContent;
+        if (!result || !/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{64}\/$/.test(result.url)) {
+          status.textContent = '面板链接不可用，请从对话重新打开。';
+          return;
+        }
+        status.textContent = result.projectPath || '仅个人技能';
+        url.value = result.url;
+        url.hidden = false;
+        button.disabled = false;
+        send({ method: 'ui/notifications/size-changed', params: { height: document.documentElement.scrollHeight } });
+      }
+      if (message.id === openRequest && message.error) {
+        status.textContent = '可以复制下方链接到本机浏览器。';
+        url.select();
+      }
+      if (message.method === 'ui/resource-teardown' && message.id != null) {
+        send({ id: message.id, result: {} });
+      }
+    });
+    button.addEventListener('click', () => {
+      openRequest = ++nextId;
+      send({ id: openRequest, method: 'ui/open-link', params: { url: url.value } });
+    });
+    send({
+      id: nextId,
+      method: 'ui/initialize',
+      params: {
+        appInfo: { name: 'skills-manager', version: '0.1.0' },
+        appCapabilities: {},
+        protocolVersion: '2026-01-26'
+      }
+    });
+  </script>
+</body>
+</html>
