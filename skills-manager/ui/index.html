@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Codex 技能管理器</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-content">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span><span>Codex<span class="brand-slash" aria-hidden="true"> / </span><span class="brand-product">技能管理器</span></span></div>
+      <button type="button" class="quiet-button" id="refresh"><span class="refresh-symbol" aria-hidden="true">↻</span> 刷新列表</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="page-heading">
+      <div>
+        <h1>技能管理</h1>
+        <p>安装 Skill、查看版本并设置 Codex 的调用方式。</p>
+      </div>
+      <div class="project-badge">
+        <span class="folder-icon" aria-hidden="true"></span>
+        <div><span class="project-label">当前项目</span><strong id="project-name">正在读取…</strong></div>
+      </div>
+    </div>
+
+    <div id="notification" class="notice" role="status" aria-live="polite" hidden></div>
+    <noscript>请启用浏览器的 JavaScript 后重新打开面板。</noscript>
+
+    <div class="workspace">
+      <section class="install-panel panel" aria-labelledby="install-title">
+        <div class="panel-heading">
+          <h2 id="install-title">安装 Skill</h2>
+          <p>选择来源并预览后安装。</p>
+        </div>
+        <div class="panel-body">
+          <div class="source-tabs" role="group" aria-label="安装来源">
+            <button type="button" data-source="github" aria-pressed="true">GitHub</button>
+            <button type="button" data-source="skillhub" aria-pressed="false">SkillHub</button>
+            <button type="button" data-source="local" aria-pressed="false">本地文件夹</button>
+          </div>
+          <form id="source-form">
+            <label id="source-label" for="source-input">GitHub 链接</label>
+            <div class="input-with-action">
+              <input id="source-input" name="source" autocomplete="off" spellcheck="false" required aria-describedby="source-hint" placeholder="https://github.com/用户/仓库">
+              <button type="button" id="pick-folder" class="quiet-button" hidden>浏览</button>
+            </div>
+            <p class="hint" id="source-hint">支持公开仓库、Skill 目录或 SKILL.md 链接。</p>
+            <div id="source-version-field" hidden>
+              <label for="source-version">指定版本 <span class="optional">可选</span></label>
+              <input id="source-version" name="version" autocomplete="off" placeholder="留空则使用最新版本">
+            </div>
+            <button type="submit" class="button button-primary source-submit" id="source-submit">预览 Skill <span aria-hidden="true">→</span></button>
+          </form>
+          <div id="source-error" class="inline-error" role="alert" hidden></div>
+
+          <div id="search-section" class="subsection" hidden>
+            <h3>搜索结果</h3>
+            <ul id="search-results" class="search-results"></ul>
+            <div id="search-pages" class="pagination" hidden>
+              <button type="button" id="search-prev" class="quiet-button">上一页</button>
+              <span id="search-page"></span>
+              <button type="button" id="search-next" class="quiet-button">下一页</button>
+            </div>
+          </div>
+
+          <form id="install-form" class="subsection" hidden>
+            <fieldset class="candidate-fieldset">
+              <legend>选择要安装的 Skill</legend>
+              <div id="candidate-list" class="candidate-list"></div>
+            </fieldset>
+            <div class="install-settings">
+              <label>安装范围
+                <select id="install-scope" name="scope"><option value="personal">个人</option><option id="project-scope-option" value="project" disabled>当前项目</option></select>
+              </label>
+              <label>调用方式
+                <select name="status"><option value="manual">仅手动调用</option><option value="auto">允许自动调用</option><option value="disabled">禁用</option></select>
+              </label>
+            </div>
+            <button type="submit" class="button button-primary" id="install-submit">确认安装</button>
+          </form>
+        </div>
+      </section>
+
+      <section class="inventory-panel panel" aria-labelledby="inventory-title">
+        <div class="panel-heading inventory-heading">
+          <div>
+            <h2 id="inventory-title">已安装</h2>
+            <p id="count">正在读取技能列表…</p>
+          </div>
+          <label class="inventory-search"><span class="sr-only">筛选已安装 Skill</span><span class="search-icon" aria-hidden="true"></span><input id="item-search" type="search" autocomplete="off" placeholder="搜索已安装技能"></label>
+        </div>
+        <div class="inventory-toolbar">
+          <div class="scope-filters" role="group" aria-label="按范围筛选">
+            <button type="button" data-scope="all" aria-pressed="true">全部</button>
+            <button type="button" data-scope="personal" aria-pressed="false">个人</button>
+            <button type="button" data-scope="project" aria-pressed="false">当前项目</button>
+            <button type="button" data-scope="provided" aria-pressed="false">系统和插件</button>
+          </div>
+        </div>
+        <div id="inventory-state" class="inventory-state">
+          <span class="state-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <h3 id="inventory-state-title">正在读取技能列表</h3>
+          <p id="inventory-state-description">正在检查此电脑上的 Skill。</p>
+        </div>
+        <ul id="inventory-list" class="inventory-list" hidden></ul>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="update-dialog" aria-labelledby="update-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="update-title">检查更新</h2>
+        <p id="update-item-name"></p>
+      </div>
+      <form method="dialog"><button type="submit" class="quiet-button dialog-close" aria-label="关闭">×</button></form>
+    </div>
+    <div class="dialog-body">
+      <form id="update-source-form" hidden>
+        <p class="hint update-hint">选择此 Skill 的可信来源，然后比较已安装版本和可用版本。</p>
+        <label for="update-source-kind">更新来源</label>
+        <select id="update-source-kind" name="kind"><option value="github">GitHub</option><option value="skillhub">SkillHub</option><option value="local">本地文件夹</option></select>
+        <label for="update-source-input" id="update-source-label">GitHub 链接</label>
+        <input id="update-source-input" name="input" autocomplete="off" spellcheck="false" required>
+        <div id="update-version-field" hidden>
+          <label for="update-source-version">指定版本 <span class="optional">可选</span></label>
+          <input id="update-source-version" name="version" autocomplete="off">
+        </div>
+        <button type="submit" class="button button-primary">预览更新</button>
+      </form>
+      <p id="update-progress" class="hint" role="status" hidden>正在检查更新…</p>
+      <div class="inline-error" id="update-error" role="alert" hidden></div>
+      <div id="update-review" hidden>
+        <div class="comparison">
+          <div><span>当前版本</span><strong id="update-current"></strong></div>
+          <div><span>可用版本</span><strong id="update-available"></strong></div>
+        </div>
+        <p id="update-message" class="hint"></p>
+        <div class="dialog-actions">
+          <button type="button" id="update-done" class="quiet-button">关闭</button>
+          <button type="button" id="update-confirm" class="button button-primary" hidden>应用更新</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <template id="skill-row">
+    <li class="skill-row">
+      <div class="skill-main">
+        <span class="skill-mark" aria-hidden="true"></span>
+        <div class="skill-summary">
+          <h3 class="skill-name"></h3>
+          <p class="skill-description"></p>
+          <div class="skill-meta">
+            <span class="skill-scope"></span>
+            <span class="skill-version"></span>
+            <span class="skill-source"></span>
+          </div>
+        </div>
+      </div>
+      <div class="skill-actions">
+        <label class="status-field"><span class="sr-only">调用方式</span>
+          <select><option value="auto">允许自动调用</option><option value="manual">仅手动调用</option><option value="disabled">禁用</option></select>
+        </label>
+        <button type="button" class="quiet-button update-button">检查更新</button>
+        <details class="skill-details">
+          <summary>详情</summary>
+          <dl>
+            <dt>安装路径</dt><dd class="skill-path"></dd>
+            <dt>版本标识</dt><dd class="skill-revision"></dd>
+            <dt class="declared-label" hidden>技能声明版本</dt><dd class="skill-declared" hidden></dd>
+            <dt>来源</dt><dd class="skill-origin"></dd>
+          </dl>
+        </details>
+      </div>
+    </li>
+  </template>
+</body>
+</html>

@@ -1,0 +1,530 @@
+const byId = (id) => document.getElementById(id);
+const sourceButtons = [...document.querySelectorAll('[data-source]')];
+const scopeButtons = [...document.querySelectorAll('[data-scope]')];
+const sourceForm = byId('source-form');
+const sourceInput = byId('source-input');
+const sourceVersion = byId('source-version');
+const sourceSubmit = byId('source-submit');
+const sourceError = byId('source-error');
+const sourceDrafts = new Map();
+const installForm = byId('install-form');
+const installSubmit = byId('install-submit');
+const updateDialog = byId('update-dialog');
+const updateForm = byId('update-source-form');
+const updateError = byId('update-error');
+const updateConfirm = byId('update-confirm');
+
+const sourceSettings = {
+  github: {
+    label: 'GitHub 链接',
+    placeholder: 'https://github.com/用户/仓库',
+    hint: '支持公开仓库、Skill 目录或 SKILL.md 链接。',
+    name: 'GitHub',
+  },
+  skillhub: {
+    label: 'SkillHub 关键词、链接或标识',
+    placeholder: '例如 PDF 或 @发布者/技能名',
+    hint: '输入关键词搜索，或粘贴详情链接直接预览。',
+    name: 'SkillHub',
+  },
+  local: {
+    label: '本地 Skill 文件夹',
+    placeholder: 'C:\\Skills\\my-skill',
+    hint: '选择或填写包含 SKILL.md 的文件夹。',
+    name: '本地文件夹',
+  },
+};
+const scopeLabels = { personal: '个人', project: '当前项目', system: '系统', plugin: '插件' };
+const statusLabels = { auto: '允许自动调用', manual: '仅手动调用', disabled: '禁用' };
+
+let sourceKind = 'github';
+let sourceBusy = false;
+let installPreview;
+let searchPage;
+let inventoryFilter = 'all';
+let inventory = { items: [], projectPath: null, loading: true, error: null };
+let inventoryRequest = 0;
+let statusWrites = 0;
+let updateItem;
+let updatePreview;
+let updateRequest = 0;
+let updateWriting = false;
+
+async function api(action, payload = {}) {
+  const response = await fetch(new URL('api/' + action, location.href), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || result.ok !== true) {
+    const message = response.status === 403 || response.status === 410
+      ? '面板会话已失效，请从 Codex 重新打开技能管理器。'
+      : '操作失败，请重试（HTTP ' + response.status + '）。';
+    throw new Error(result.error || message);
+  }
+  return result.data;
+}
+
+function setMessage(element, message) {
+  element.hidden = !message;
+  element.textContent = message || '';
+}
+
+function notify(message, kind = 'success') {
+  const element = byId('notification');
+  element.dataset.kind = kind;
+  setMessage(element, message);
+}
+
+function describeError(error) {
+  if (error instanceof TypeError) return '无法连接到本地服务。请从 Codex 重新打开技能管理器。';
+  return String(error?.message ?? error);
+}
+
+function shortRevision(value) {
+  if (!value) return '';
+  return /^[a-f\d]{16,}$/i.test(value) ? value.slice(0, 12) : value;
+}
+
+function versionLabel(version, revision) {
+  const short = shortRevision(revision);
+  if (version && short && version !== short && version !== revision) return version + ' · ' + short;
+  return version || short || '未声明版本';
+}
+
+function isHubReference(value) {
+  return /^https?:\/\//i.test(value) || /^@[^/\s]+\/[^/\s]+$/.test(value);
+}
+
+function getSource(kind, input, version) {
+  const source = { kind, input: input.trim() };
+  if (kind === 'skillhub' && version.trim()) source.version = version.trim();
+  return source;
+}
+
+function clearInstallPreview() {
+  installPreview = undefined;
+  installForm.hidden = true;
+  byId('candidate-list').replaceChildren();
+}
+
+function updateSourceControls() {
+  const hubSearch = sourceKind === 'skillhub' && !isHubReference(sourceInput.value.trim());
+  byId('source-version-field').hidden = sourceKind !== 'skillhub' || hubSearch;
+  const arrow = document.createElement('span');
+  arrow.setAttribute('aria-hidden', 'true');
+  arrow.textContent = '→';
+  sourceSubmit.replaceChildren(
+    sourceBusy ? '请稍候…' : hubSearch ? '搜索 SkillHub ' : '预览 Skill ',
+    arrow,
+  );
+  sourceSubmit.disabled = sourceBusy;
+  byId('pick-folder').disabled = sourceBusy;
+  byId('search-prev').disabled = sourceBusy || !searchPage || searchPage.page <= 1;
+  byId('search-next').disabled = sourceBusy || !searchPage?.hasMore;
+  installSubmit.disabled = sourceBusy || !installForm.querySelector('[name="candidate"]:checked');
+  for (const button of sourceButtons) button.disabled = sourceBusy;
+  for (const button of byId('search-results').querySelectorAll('button')) button.disabled = sourceBusy;
+  for (const control of [sourceInput, sourceVersion]) control.readOnly = sourceBusy;
+}
+
+async function withSourceRequest(work) {
+  if (sourceBusy) return;
+  sourceBusy = true;
+  setMessage(sourceError, '');
+  updateSourceControls();
+  try {
+    await work();
+  } catch (error) {
+    setMessage(sourceError, describeError(error));
+  } finally {
+    sourceBusy = false;
+    updateSourceControls();
+  }
+}
+
+function changeSource(kind) {
+  sourceDrafts.set(sourceKind, { input: sourceInput.value, version: sourceVersion.value });
+  sourceKind = kind;
+  const settings = sourceSettings[kind];
+  const draft = sourceDrafts.get(kind);
+  sourceInput.value = draft?.input ?? '';
+  sourceVersion.value = draft?.version ?? '';
+  byId('source-label').textContent = settings.label;
+  sourceInput.placeholder = settings.placeholder;
+  byId('source-hint').textContent = settings.hint;
+  byId('pick-folder').hidden = kind !== 'local';
+  for (const button of sourceButtons) button.setAttribute('aria-pressed', String(button.dataset.source === kind));
+  clearInstallPreview();
+  clearSearch();
+  setMessage(sourceError, '');
+  updateSourceControls();
+}
+
+function clearSearch() {
+  searchPage = undefined;
+  byId('search-section').hidden = true;
+  byId('search-results').replaceChildren();
+}
+
+function skillPreviewText(skill, prefix = '') {
+  const text = document.createElement('span');
+  const name = document.createElement('strong');
+  const details = document.createElement('small');
+  name.textContent = skill.name;
+  const declared = skill.declaredVersion && skill.declaredVersion !== skill.version
+    ? '声明 ' + skill.declaredVersion : '';
+  details.textContent = [prefix, versionLabel(skill.version, skill.revision), declared, skill.description].filter(Boolean).join(' · ');
+  text.append(name, details);
+  return text;
+}
+
+function renderSearch() {
+  const resultsList = byId('search-results');
+  resultsList.replaceChildren();
+  byId('search-section').hidden = false;
+  byId('search-pages').hidden = searchPage.page === 1 && !searchPage.hasMore;
+  byId('search-page').textContent = '第 ' + searchPage.page + ' 页';
+  if (!searchPage.items.length) {
+    const empty = document.createElement('li');
+    empty.className = 'hint';
+    empty.textContent = '没有找到匹配的 Skill。可以换个关键词或粘贴详情链接。';
+    resultsList.append(empty);
+  }
+  for (const skill of searchPage.items) {
+    const li = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'result-button';
+    button.title = '预览 ' + skill.name;
+    button.append(skillPreviewText(skill, skill.publisher));
+    button.addEventListener('click', () => {
+      sourceInput.value = skill.input;
+      withSourceRequest(() => previewSource(getSource('skillhub', skill.input, sourceVersion.value)));
+    });
+    li.append(button);
+    resultsList.append(li);
+  }
+}
+
+async function searchHub(query, page) {
+  clearInstallPreview();
+  const data = await api('search', { query, page });
+  searchPage = { ...data, query };
+  renderSearch();
+}
+
+async function previewSource(source) {
+  clearInstallPreview();
+  const data = await api('preview', { source });
+  if (!data.candidates.length) throw new Error('此来源没有可安装的 Skill。');
+  installPreview = data;
+  const list = byId('candidate-list');
+  for (const candidate of data.candidates) {
+    const label = document.createElement('label');
+    const checkbox = document.createElement('input');
+    label.className = 'candidate';
+    checkbox.type = 'checkbox';
+    checkbox.name = 'candidate';
+    checkbox.value = candidate.key;
+    checkbox.checked = data.candidates.length === 1;
+    label.append(checkbox, skillPreviewText(candidate));
+    list.append(label);
+  }
+  installForm.hidden = false;
+}
+
+function reflectProject(projectPath, loading) {
+  const text = byId('project-name');
+  text.textContent = projectPath || (loading ? '正在读取…' : '未绑定项目');
+  text.title = projectPath || '可从指定本地项目的 Codex 对话重新打开面板。';
+  byId('project-scope-option').disabled = !projectPath;
+  if (!projectPath) byId('install-scope').value = 'personal';
+}
+
+async function refreshInventory() {
+  const request = ++inventoryRequest;
+  byId('refresh').disabled = true;
+  try {
+    const data = await api('list');
+    if (request !== inventoryRequest) return;
+    inventory = { ...data, loading: false, error: null };
+    reflectProject(data.projectPath, false);
+  } catch (error) {
+    if (request !== inventoryRequest) return;
+    inventory.error = describeError(error);
+    inventory.loading = false;
+    reflectProject(inventory.projectPath, false);
+  } finally {
+    if (request === inventoryRequest) {
+      byId('refresh').disabled = statusWrites > 0;
+      renderInventory();
+    }
+  }
+}
+
+function makeSkillRow(item) {
+  const row = byId('skill-row').content.firstElementChild.cloneNode(true);
+  const place = (selector, value) => {
+    row.querySelector(selector).textContent = value;
+  };
+  place('.skill-mark', Array.from(item.name || '?').slice(0, 2).join('').toUpperCase());
+  place('.skill-name', item.name);
+  place('.skill-description', item.description || '');
+  place('.skill-scope', scopeLabels[item.scope] || item.scope);
+  place('.skill-version', versionLabel(item.version, item.revision));
+  place('.skill-source', item.source ? sourceSettings[item.source.kind]?.name : '来源未记录');
+  place('.skill-path', item.path);
+  place('.skill-revision', item.revision || '无');
+  place('.skill-origin', item.source?.input || '未记录');
+  if (item.declaredVersion && item.declaredVersion !== item.version) {
+    row.querySelector('.declared-label').hidden = false;
+    const declared = row.querySelector('.skill-declared');
+    declared.hidden = false;
+    declared.textContent = item.declaredVersion;
+  }
+  const description = row.querySelector('.skill-description');
+  description.hidden = !item.description;
+  description.title = item.description || '';
+  const statusField = row.querySelector('.status-field');
+  const statusSelect = statusField.querySelector('select');
+  const updateButton = row.querySelector('.update-button');
+  statusField.dataset.state = item.status;
+  statusSelect.value = item.status;
+  statusSelect.setAttribute('aria-label', item.name + '的调用方式');
+  statusSelect.disabled = !item.writable;
+  if (!item.writable) statusField.title = item.error || '由系统或插件维护';
+  updateButton.hidden = !item.writable;
+  updateButton.textContent = item.source ? '检查更新' : '设置来源';
+  updateButton.setAttribute('aria-label', item.name + ' · ' + updateButton.textContent);
+  statusSelect.addEventListener('change', async () => {
+    const selected = statusSelect.value;
+    statusWrites += 1;
+    byId('refresh').disabled = true;
+    statusSelect.disabled = true;
+    updateButton.disabled = true;
+    try {
+      const { item: saved } = await api('setStatus', { id: item.id, status: selected });
+      inventory.items = inventory.items.map((entry) => entry.id === saved.id ? saved : entry);
+      item = saved;
+      notify(item.name + '已设为「' + statusLabels[item.status] + '」。');
+    } catch (error) {
+      notify(describeError(error), 'error');
+    } finally {
+      statusSelect.value = item.status;
+      statusField.dataset.state = item.status;
+      statusSelect.disabled = false;
+      updateButton.disabled = false;
+      statusWrites -= 1;
+      byId('refresh').disabled = statusWrites > 0;
+    }
+  });
+  updateButton.addEventListener('click', () => openUpdate(item));
+  return row;
+}
+
+function renderInventory() {
+  const query = byId('item-search').value.trim().toLocaleLowerCase();
+  const results = inventory.items.filter((item) => {
+    const provided = item.scope === 'system' || item.scope === 'plugin';
+    const matchesScope = inventoryFilter === 'all' || inventoryFilter === item.scope || (inventoryFilter === 'provided' && provided);
+    return matchesScope && [item.name, item.description, item.version].some((field) => field?.toString().toLocaleLowerCase().includes(query));
+  });
+  const list = byId('inventory-list');
+  list.replaceChildren(...results.map(makeSkillRow));
+  list.hidden = !results.length;
+  byId('inventory-state').hidden = results.length > 0;
+  byId('count').textContent = inventory.loading
+    ? '正在读取技能列表…'
+    : results.length === inventory.items.length
+      ? '共 ' + inventory.items.length + ' 个 Skill'
+      : '显示 ' + results.length + ' / ' + inventory.items.length + ' 个 Skill';
+  if (inventory.error) {
+    byId('inventory-state-title').textContent = '无法读取技能列表';
+    byId('inventory-state-description').textContent = inventory.error;
+    if (results.length) notify(inventory.error, 'error');
+  } else if (inventory.items.length) {
+    byId('inventory-state-title').textContent = '没有匹配的 Skill';
+    byId('inventory-state-description').textContent = '试试不同的关键词或范围。';
+  } else if (!inventory.loading) {
+    byId('inventory-state-title').textContent = '还没有安装 Skill';
+    byId('inventory-state-description').textContent = '选择一种安装来源开始。';
+  }
+}
+
+function reflectUpdateSource() {
+  const kind = updateForm.elements.namedItem('kind').value;
+  const settings = sourceSettings[kind];
+  const input = byId('update-source-input');
+  byId('update-source-label').textContent = kind === 'skillhub' ? 'SkillHub 链接或标识' : settings.label;
+  byId('update-version-field').hidden = kind !== 'skillhub';
+  input.placeholder = kind === 'skillhub' ? '@发布者/技能名' : settings.placeholder;
+}
+
+function openUpdate(item) {
+  if (updateWriting) return;
+  updateItem = item;
+  updatePreview = undefined;
+  updateForm.reset();
+  reflectUpdateSource();
+  updateForm.hidden = !!item.source;
+  setMessage(updateError, '');
+  byId('update-review').hidden = true;
+  byId('update-progress').hidden = true;
+  byId('update-item-name').textContent = item.name;
+  byId('update-title').textContent = item.source ? '检查更新' : '设置更新来源';
+  updateDialog.showModal();
+  if (item.source) checkUpdate();
+}
+
+async function checkUpdate(source) {
+  const request = ++updateRequest;
+  const item = updateItem;
+  const controls = [...updateForm.querySelectorAll('button, input, select')];
+  byId('update-progress').hidden = false;
+  byId('update-review').hidden = true;
+  setMessage(updateError, '');
+  for (const control of controls) control.disabled = true;
+  try {
+    const data = await api('checkUpdate', { id: item.id, ...(source && { source }) });
+    if (request !== updateRequest || !updateDialog.open) return;
+    updatePreview = data;
+    byId('update-title').textContent = '更新预览';
+    byId('update-current').textContent = versionLabel(data.currentVersion, data.currentRevision);
+    const candidate = data.candidate;
+    const declared = candidate?.declaredVersion && candidate.declaredVersion !== candidate.version
+      ? '（声明 ' + candidate.declaredVersion + '）' : '';
+    byId('update-available').textContent = versionLabel(candidate?.version, candidate?.revision) + declared;
+    byId('update-message').textContent = data.changed
+      ? '更新后保留此 Skill 的调用方式。'
+      : data.canApply
+        ? '版本内容相同，可以保存此更新来源。'
+        : '已安装版本与此来源一致。';
+    updateConfirm.textContent = data.changed ? '应用更新' : '保存来源';
+    updateConfirm.hidden = !data.token || !(data.changed || data.canApply);
+    updateForm.hidden = true;
+    byId('update-review').hidden = false;
+  } catch (error) {
+    if (request === updateRequest && updateDialog.open) setMessage(updateError, describeError(error));
+  } finally {
+    if (request === updateRequest) {
+      byId('update-progress').hidden = true;
+      for (const control of controls) control.disabled = false;
+    }
+  }
+}
+
+for (const button of sourceButtons) {
+  button.addEventListener('click', () => {
+    if (button.dataset.source !== sourceKind) changeSource(button.dataset.source);
+  });
+}
+sourceInput.addEventListener('input', () => {
+  clearInstallPreview();
+  updateSourceControls();
+});
+sourceVersion.addEventListener('input', () => {
+  clearInstallPreview();
+  updateSourceControls();
+});
+sourceForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const input = sourceInput.value.trim();
+  if (!input) {
+    setMessage(sourceError, '请填写安装来源。');
+    sourceInput.focus();
+    return;
+  }
+  withSourceRequest(() => {
+    if (sourceKind === 'skillhub' && !isHubReference(input)) return searchHub(input, 1);
+    clearSearch();
+    return previewSource(getSource(sourceKind, input, sourceVersion.value));
+  });
+});
+byId('search-prev').addEventListener('click', () => withSourceRequest(() => searchHub(searchPage.query, searchPage.page - 1)));
+byId('search-next').addEventListener('click', () => withSourceRequest(() => searchHub(searchPage.query, searchPage.page + 1)));
+byId('pick-folder').addEventListener('click', () => withSourceRequest(async () => {
+  const { path } = await api('pickFolder');
+  if (!path) return;
+  clearInstallPreview();
+  sourceInput.value = path;
+}));
+installForm.addEventListener('change', updateSourceControls);
+installForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = new FormData(installForm);
+  const keys = form.getAll('candidate');
+  if (!installPreview || !keys.length) return;
+  withSourceRequest(async () => {
+    const data = await api('install', { token: installPreview.token, keys, scope: form.get('scope'), status: form.get('status') });
+    notify('已安装 ' + (data.items?.length ?? keys.length) + ' 个 Skill。已打开的对话可能需要重开后才能识别。');
+    clearInstallPreview();
+    clearSearch();
+    await refreshInventory();
+  });
+});
+
+for (const button of scopeButtons) {
+  button.addEventListener('click', () => {
+    inventoryFilter = button.dataset.scope;
+    for (const control of scopeButtons) control.setAttribute('aria-pressed', String(control === button));
+    renderInventory();
+  });
+}
+byId('item-search').addEventListener('input', renderInventory);
+byId('refresh').addEventListener('click', () => {
+  notify('');
+  refreshInventory();
+});
+
+byId('update-source-kind').addEventListener('change', () => {
+  byId('update-source-input').value = '';
+  reflectUpdateSource();
+});
+updateForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = new FormData(updateForm);
+  const source = getSource(form.get('kind'), form.get('input'), form.get('version'));
+  if (!source.input) {
+    setMessage(updateError, '请填写更新来源。');
+    return;
+  }
+  checkUpdate(source);
+});
+byId('update-done').addEventListener('click', () => updateDialog.close());
+updateDialog.addEventListener('close', () => {
+  updateRequest += 1;
+  for (const control of updateForm.querySelectorAll('button, input, select')) control.disabled = false;
+});
+updateDialog.addEventListener('cancel', (event) => {
+  if (updateWriting) event.preventDefault();
+});
+updateConfirm.addEventListener('click', async () => {
+  const id = updateItem.id;
+  const token = updatePreview.token;
+  if (!token) return;
+  updateWriting = true;
+  updateConfirm.disabled = true;
+  updateDialog.querySelector('.dialog-close').disabled = true;
+  byId('update-done').disabled = true;
+  setMessage(updateError, '');
+  try {
+    const { item } = await api('update', { id, token });
+    const action = updatePreview?.changed ? '已更新 ' : '已保存来源 · ';
+    updateDialog.close();
+    notify(action + item.name + '（' + versionLabel(item.version, item.revision) + '）。');
+    await refreshInventory();
+  } catch (error) {
+    if (updateDialog.open) setMessage(updateError, describeError(error));
+    else notify(describeError(error), 'error');
+  } finally {
+    updateWriting = false;
+    updateConfirm.disabled = false;
+    updateDialog.querySelector('.dialog-close').disabled = false;
+    byId('update-done').disabled = false;
+  }
+});
+
+updateSourceControls();
+refreshInventory();
