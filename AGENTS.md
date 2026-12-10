@@ -13,9 +13,9 @@
 ## 项目信息
 
 - 项目名称：Codex 技能管理器
-- 技术栈：（技术设计阶段填写）
-- 运行命令：（如 npm start，填写后更新）
-- 测试命令：（如 npm test，填写后更新）
+- 技术栈：Node.js 24、原生浏览器界面、本地 MCP
+- 运行命令：`node skills-manager/server/main.mjs --standalone <项目目录>`
+- 测试命令：`node --test tests/*.test.mjs`
 - 目录说明：
   - `docs/`：产品设计文档（product-design.md）与技术方案文档（tech-design.md）
   - 其他目录：（按需补充）
