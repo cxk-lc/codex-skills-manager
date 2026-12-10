@@ -25,6 +25,7 @@
       <div class="project-badge">
         <span class="folder-icon" aria-hidden="true"></span>
         <div><span class="project-label">当前项目</span><strong id="project-name">正在读取…</strong></div>
+        <button type="button" class="quiet-button" id="choose-project" hidden>选择项目</button>
       </div>
     </div>
 
@@ -111,6 +112,28 @@
       </section>
     </div>
   </main>
+
+  <dialog id="project-dialog" aria-labelledby="project-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="project-title">选择项目</h2>
+        <p>指定要查看与管理 Skill 的本地项目。</p>
+      </div>
+      <form method="dialog"><button type="submit" class="quiet-button dialog-close" aria-label="关闭">×</button></form>
+    </div>
+    <form class="dialog-body" id="project-form">
+      <label for="project-input">项目文件夹</label>
+      <div class="input-with-action">
+        <input id="project-input" autocomplete="off" spellcheck="false" required>
+        <button type="button" id="browse-project" class="quiet-button">浏览</button>
+      </div>
+      <div id="project-error" class="inline-error" role="alert" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" id="clear-project" class="quiet-button" hidden>切回个人</button>
+        <button type="submit" id="apply-project" class="button button-primary">打开项目</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="update-dialog" aria-labelledby="update-title">
     <div class="dialog-head">

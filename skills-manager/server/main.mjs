@@ -6,22 +6,35 @@ import { isAbsolute, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import appPackage from '../package.json' with { type: 'json' };
 
 const toolName = 'open_skill_manager';
-const widgetUri = 'ui://skills-manager/launch.html';
+const panelActionName = 'skill_manager_action';
+const widgetUri = 'ui://skills-manager/panel.html';
 const widgetMime = 'text/html;profile=mcp-app';
 const loopbackHost = '127.0.0.1';
-const widget = { uri: widgetUri, name: 'Codex 技能管理器', mimeType: widgetMime };
+const widget = { uri: widgetUri, name: '技能管理器', mimeType: widgetMime };
+const uiDirectoryUrl = new URL('../ui/', import.meta.url);
+const maximumRequestBytes = 64 * 1024;
+const panelActions = [
+  'list', 'pickFolder', 'setProject', 'search', 'preview', 'install',
+  'setStatus', 'checkUpdate', 'update',
+];
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const assets = {
   '': ['index.html', 'text/html; charset=utf-8'],
   'style.css': ['style.css', 'text/css; charset=utf-8'],
   'app.js': ['app.js', 'text/javascript; charset=utf-8'],
 };
+const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
+  + '<rect width="48" height="48" rx="12" fill="#176449"/>'
+  + '<path d="m13 21 17-7M15 27l17-7m-15 13 17-7" stroke="#fff" stroke-width="3.2" stroke-linecap="round" fill="none"/>'
+  + '</svg>';
 const tool = {
   name: toolName,
-  title: '打开 Codex 技能管理器',
-  description: '打开本机可视化 Skill 管理面板。当前聊天有项目时传入其绝对路径，否则省略。请把返回的链接提供给用户，也可用 Codex 内置浏览器打开。',
+  title: '技能管理器',
+  description: '显示本机 Skill 管理面板。聊天有项目时可以传入其绝对路径。无法显示内嵌面板时，可打开返回的本机链接。',
+  icons: [{ src: 'data:image/svg+xml;base64,' + Buffer.from(icon).toString('base64'), mimeType: 'image/svg+xml', sizes: ['any'] }],
   inputSchema: {
     type: 'object',
     additionalProperties: false,
@@ -33,7 +46,25 @@ const tool = {
     },
   },
   annotations: { readOnlyHint: true, openWorldHint: false },
-  _meta: { ui: { resourceUri: widgetUri } },
+  _meta: {
+    ui: { resourceUri: widgetUri },
+    'openai/ui': { entrypoints: [{ type: 'global' }] },
+  },
+};
+const panelAction = {
+  name: panelActionName,
+  description: '在已打开的技能管理器面板中执行用户选择的操作。',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['session', 'action', 'body'],
+    properties: {
+      session: { type: 'string', pattern: '^[a-f0-9]{64}$' },
+      action: { type: 'string', enum: panelActions },
+      body: { type: 'object' },
+    },
+  },
+  _meta: { ui: { visibility: ['app'] } },
 };
 
 function httpError(statusCode, message) {
@@ -57,12 +88,11 @@ function sendJson(res, status, value) {
 }
 
 async function readJson(req) {
-  const maximumBytes = 64 * 1024;
   const chunks = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maximumBytes) {
+    if (size > maximumRequestBytes) {
       req.resume();
       throw httpError(413, '请求内容过大。');
     }
@@ -91,14 +121,16 @@ async function normalizeProject(projectPath) {
   throw new Error('当前项目目录不存在或无法访问。');
 }
 
-async function pickFolder(signal) {
+async function pickFolder(signal, purpose) {
   if (process.platform !== 'win32') return { path: null };
   const script = [
     '$ErrorActionPreference = "Stop"',
     '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
     'Add-Type -AssemblyName System.Windows.Forms',
     '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
-    '$dialog.Description = "Select a folder containing SKILL.md"',
+    purpose === 'project'
+      ? '$dialog.Description = "Select the project folder"'
+      : '$dialog.Description = "Select a folder containing SKILL.md"',
     '$dialog.ShowNewFolderButton = $false',
     'try { if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.SelectedPath) } } finally { $dialog.Dispose() }',
   ].join('\n');
@@ -111,13 +143,59 @@ async function pickFolder(signal) {
 export async function startBrowserServer(manager, {
   pickFolderImpl = pickFolder,
   sessionTtlMs = 6 * 60 * 60 * 1000,
-  uiDirectory = new URL('../ui/', import.meta.url),
+  uiDirectory = uiDirectoryUrl,
 } = {}) {
-  const sessions = new Map();
+  const browserSessions = new Map();
+  const appSessions = new Map();
   const pickerLifetime = new AbortController();
   let origin;
   let picking = false;
   let closing;
+
+  function createSession(sessions, projectPath) {
+    const now = Date.now();
+    for (const [token, session] of sessions) {
+      if (session.expiresAt <= now) sessions.delete(token);
+    }
+    if (sessions.size >= 64) sessions.delete(sessions.keys().next().value);
+    const token = randomBytes(32).toString('hex');
+    sessions.set(token, { projectPath, expiresAt: now + sessionTtlMs });
+    return token;
+  }
+
+  function requireSession(sessions, token) {
+    const session = sessions.get(token);
+    if (!session || session.expiresAt <= Date.now()) {
+      sessions.delete(token);
+      throw httpError(410, '面板会话已过期，请重新打开技能管理器。');
+    }
+    return session;
+  }
+
+  async function dispatch(session, action, body) {
+    session.expiresAt = Date.now() + sessionTtlMs;
+    if (action === 'setProject') {
+      if (!Object.hasOwn(body, 'projectPath')) throw httpError(400, '请提供项目目录。');
+      session.projectPath = await normalizeProject(body.projectPath);
+      return { projectPath: session.projectPath };
+    }
+    if (action !== 'pickFolder') {
+      return manager.dispatch(action, body, session.projectPath);
+    }
+    if (picking) throw httpError(409, '已有一个文件夹选择窗口。');
+    picking = true;
+    try {
+      return await pickFolderImpl(pickerLifetime.signal, body.purpose === 'project' ? 'project' : 'skill');
+    } finally {
+      picking = false;
+    }
+  }
+
+  async function open(projectPath) {
+    const project = await normalizeProject(projectPath);
+    const token = createSession(browserSessions, project);
+    return { url: origin + '/' + token + '/', projectPath: project };
+  }
 
   async function handleRequest(req, res) {
     if (req.headers.host !== new URL(origin).host) {
@@ -126,11 +204,7 @@ export async function startBrowserServer(manager, {
     const route = /^\/([a-f0-9]{64})\/(.*)$/.exec(req.url?.split('?')[0] ?? '');
     if (!route) throw httpError(404, '请从 Codex 打开技能管理器。');
     const [, token, resource] = route;
-    const session = sessions.get(token);
-    if (!session || session.expiresAt <= Date.now()) {
-      sessions.delete(token);
-      throw httpError(410, '链接已过期，请在 Codex 中重新打开技能管理器。');
-    }
+    const session = requireSession(browserSessions, token);
 
     if (req.method === 'GET' && Object.hasOwn(assets, resource)) {
       const [file, type] = assets[resource];
@@ -148,21 +222,7 @@ export async function startBrowserServer(manager, {
     if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       throw httpError(415, '此操作需要 JSON 请求。');
     }
-    const body = await readJson(req);
-    session.expiresAt = Date.now() + sessionTtlMs;
-    const action = endpoint[1];
-    let data;
-    if (action === 'pickFolder') {
-      if (picking) throw httpError(409, '已有一个文件夹选择窗口。');
-      picking = true;
-      try {
-        data = await pickFolderImpl(pickerLifetime.signal);
-      } finally {
-        picking = false;
-      }
-    } else {
-      data = await manager.dispatch(action, body, session.projectPath);
-    }
+    const data = await dispatch(session, endpoint[1], await readJson(req));
     sendJson(res, 200, { ok: true, data: data ?? null });
   }
 
@@ -184,20 +244,26 @@ export async function startBrowserServer(manager, {
   });
   origin = `http://${loopbackHost}:${server.address().port}`;
   return {
-    async open(projectPath) {
-      const project = await normalizeProject(projectPath);
-      const now = Date.now();
-      for (const [token, session] of sessions) {
-        if (session.expiresAt <= now) sessions.delete(token);
+    open,
+    async openApp(projectPath) {
+      const { url, projectPath: project } = await open(projectPath);
+      const session = createSession(appSessions, project);
+      return { url, projectPath: project, session };
+    },
+    performAppAction({ session: token, action, body }) {
+      if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || !panelActions.includes(action)
+          || !body || typeof body !== 'object' || Array.isArray(body)) {
+        throw httpError(400, '面板请求无效。');
       }
-      if (sessions.size >= 64) sessions.delete(sessions.keys().next().value);
-      const token = randomBytes(32).toString('hex');
-      sessions.set(token, { projectPath: project, expiresAt: now + sessionTtlMs });
-      return { url: `${origin}/${token}/`, projectPath: project };
+      if (Buffer.byteLength(JSON.stringify(body)) > maximumRequestBytes) {
+        throw httpError(413, '请求内容过大。');
+      }
+      return dispatch(requireSession(appSessions, token), action, body);
     },
     close() {
       closing ??= (async () => {
-        sessions.clear();
+        browserSessions.clear();
+        appSessions.clear();
         pickerLifetime.abort();
         await new Promise((complete) => server.close(complete));
         await manager.close?.();
@@ -205,6 +271,20 @@ export async function startBrowserServer(manager, {
       return closing;
     },
   };
+}
+
+async function readPanelResource() {
+  const [html, css, bridge, app] = await Promise.all(
+    ['index.html', 'style.css', 'native-bridge.js', 'app.js']
+      .map((asset) => readFile(new URL(asset, uiDirectoryUrl), 'utf8')),
+  );
+  const stylesheet = '<link rel="stylesheet" href="style.css">';
+  const entry = '<script type="module" src="app.js"></script>';
+  if (!html.includes(stylesheet) || !html.includes(entry)) throw new Error('找不到面板的样式或入口脚本。');
+  const escapeScript = (source) => source.replace(/<\/script/gi, '<\\/script');
+  return html
+    .replace(stylesheet, () => '<style>' + css.replace(/<\/style/gi, '<\\/style') + '</style>')
+    .replace(entry, () => '<script>' + escapeScript(bridge) + '</script>\n<script type="module">' + escapeScript(app) + '</script>');
 }
 
 async function handleMcp(method, params, browser) {
@@ -215,31 +295,40 @@ async function handleMcp(method, params, browser) {
       return {
         protocolVersion,
         capabilities: { tools: {}, resources: {} },
-        serverInfo: { name: 'skills-manager', version: '0.1.0' },
+        serverInfo: { name: 'skills-manager', version: appPackage.version },
       };
     }
     case 'ping':
       return {};
     case 'tools/list':
-      return { tools: [tool] };
+      return { tools: [tool, panelAction] };
     case 'resources/list':
       return { resources: [widget] };
     case 'resources/templates/list':
       return { resourceTemplates: [] };
     case 'resources/read':
       if (params.uri !== widgetUri) throw httpError(-32002, 'Resource not found.');
-      return { contents: [{ ...widget, text: await readFile(new URL('./launch-widget.html', import.meta.url), 'utf8') }] };
+      return { contents: [{ ...widget, text: await readPanelResource(), _meta: { ui: { prefersBorder: false } } }] };
     case 'tools/call': {
+      if (params.name === panelActionName) {
+        try {
+          const data = await browser.performAppAction(params.arguments ?? {});
+          return { content: [], structuredContent: { ok: true, data: data ?? null } };
+        } catch (error) {
+          return { content: [], structuredContent: { ok: false, error: error.message || '操作失败。' } };
+        }
+      }
       if (params.name !== toolName) throw httpError(-32602, 'Unknown tool.');
       try {
         const args = params.arguments ?? {};
         if (typeof args !== 'object' || Array.isArray(args) || Object.keys(args).some((key) => key !== 'projectPath')) {
           throw new Error('只接受可选参数 projectPath。');
         }
-        const opened = await browser.open(args.projectPath);
+        const { session, ...opened } = await browser.openApp(args.projectPath);
         return {
           content: [{ type: 'text', text: `[打开 Codex 技能管理器](${opened.url})\n项目目录：${opened.projectPath ?? '仅个人技能'}。可以在 Codex 内置浏览器或本机浏览器打开。` }],
           structuredContent: opened,
+          _meta: { skillManagerSession: session },
         };
       } catch (error) {
         return { isError: true, content: [{ type: 'text', text: error.message }] };

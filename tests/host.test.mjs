@@ -68,6 +68,10 @@ test('local panel serves the UI and isolates project and personal sessions', asy
     });
   }
   assert.deepEqual(await (await post(first.url, 'pickFolder', {})).json(), { ok: true, data: { path: null } });
+  const changed = await post(personal.url, 'setProject', { projectPath: firstProject });
+  assert.deepEqual(await changed.json(), { ok: true, data: { projectPath: await realpath(firstProject) } });
+  const otherProject = await post(second.url, 'list', {});
+  assert.equal((await otherProject.json()).data.projectPath, await realpath(secondProject));
 });
 
 test('local panel rejects stale links, invalid body, and requests from other origins', async (t) => {
@@ -106,7 +110,7 @@ test('local panel rejects stale links, invalid body, and requests from other ori
   assert.equal(calls, 0);
 });
 
-test('MCP stdio advertises and returns the local Skill Manager widget', async (t) => {
+test('MCP stdio exposes the global sidebar panel and isolates its UI-only actions', async (t) => {
   const temporary = await temporaryDirectory(t);
   const project = join(temporary, 'sample project');
   const codexHome = join(temporary, 'codex');
@@ -151,15 +155,23 @@ test('MCP stdio advertises and returns the local Skill Manager widget', async (t
 
   const init = await call('initialize', { protocolVersion: '2025-11-25' });
   assert.equal(init.protocolVersion, '2025-11-25');
-  const { tools: [tool] } = await call('tools/list');
+  const { tools: [tool, action] } = await call('tools/list');
   assert.equal(tool.name, 'open_skill_manager');
+  assert.equal(tool.title, '技能管理器');
+  assert.match(tool.icons[0].src, /^data:image\/svg\+xml;base64,/);
+  assert.deepEqual(tool._meta['openai/ui'].entrypoints, [{ type: 'global' }]);
+  assert.equal(action.name, 'skill_manager_action');
+  assert.deepEqual(action._meta.ui.visibility, ['app']);
   const uri = tool._meta.ui.resourceUri;
   const { resources: [resource] } = await call('resources/list');
   assert.equal(resource.uri, uri);
   const { contents: [widget] } = await call('resources/read', { uri });
   assert.equal(widget.mimeType, 'text/html;profile=mcp-app');
   assert.match(widget.text, /ui\/initialize/);
-  assert.equal(widget.text, await readFile(new URL('../skills-manager/server/launch-widget.html', import.meta.url), 'utf8'));
+  assert.match(widget.text, /已安装/);
+  assert.match(widget.text, /<style>[\s\S]+<\/style>/);
+  assert.match(widget.text, /<script type="module">[\s\S]+<\/script>/);
+  assert.doesNotMatch(widget.text, /(?:href="style\.css"|src="app\.js")/);
 
   const result = await call('tools/call', { name: tool.name, arguments: { projectPath: project } });
   assert.equal(result.isError, undefined);
@@ -169,6 +181,56 @@ test('MCP stdio advertises and returns the local Skill Manager widget', async (t
   const personal = await call('tools/call', { name: tool.name });
   assert.equal(personal.structuredContent.projectPath, null);
   assert.notEqual(personal.structuredContent.url, result.structuredContent.url);
+  assert.match(result._meta.skillManagerSession, /^[a-f0-9]{64}$/);
+  assert.notEqual(result._meta.skillManagerSession, personal._meta.skillManagerSession);
+  assert.ok(!JSON.stringify(result.structuredContent).includes(result._meta.skillManagerSession));
   const invalid = await call('tools/call', { name: tool.name, arguments: { projectPath: 'relative' } });
   assert.equal(invalid.isError, true);
+
+  const perform = async (session, operation, body = {}) => {
+    const actionResult = await call('tools/call', { name: action.name, arguments: { session, action: operation, body } });
+    return actionResult.structuredContent;
+  };
+  const projectApp = result._meta.skillManagerSession;
+  const personalApp = personal._meta.skillManagerSession;
+  assert.equal((await perform(projectApp, 'list')).data.projectPath, await realpath(project));
+  assert.equal((await perform(personalApp, 'list')).data.projectPath, null);
+  assert.equal((await perform(personalApp, 'setProject', { projectPath: 'relative' })).ok, false);
+  assert.equal((await perform(personalApp, 'list')).data.projectPath, null);
+
+  const renamedProject = join(temporary, '另一个项目');
+  await mkdir(renamedProject);
+  assert.deepEqual(await perform(personalApp, 'setProject', { projectPath: renamedProject }), {
+    ok: true,
+    data: { projectPath: await realpath(renamedProject) },
+  });
+  assert.equal((await perform(personalApp, 'list')).data.projectPath, await realpath(renamedProject));
+  assert.equal((await perform(projectApp, 'list')).data.projectPath, await realpath(project));
+  const skillFolder = join(temporary, 'sidebar-test-skill');
+  await mkdir(skillFolder);
+  await writeFile(join(skillFolder, 'SKILL.md'), [
+    '---', 'name: sidebar-test-skill', 'description: A sidebar installation fixture.',
+    '---', '', 'Use this for the MCP transport integration test.',
+  ].join('\n'));
+  const preview = await perform(personalApp, 'preview', { source: { kind: 'local', input: skillFolder } });
+  assert.equal(preview.ok, true);
+  const install = await perform(personalApp, 'install', {
+    token: preview.data.token,
+    keys: [preview.data.candidates[0].key],
+    scope: 'project',
+    status: 'manual',
+  });
+  assert.equal(install.ok, true);
+  const selectedInventory = await perform(personalApp, 'list');
+  assert.equal(selectedInventory.data.items.find((entry) => entry.name === 'sidebar-test-skill').status, 'manual');
+  assert.equal((await perform(projectApp, 'list')).data.items.some((entry) => entry.name === 'sidebar-test-skill'), false);
+  assert.equal((await perform(personalApp, 'setProject', { projectPath: null })).data.projectPath, null);
+  assert.equal((await perform(personalApp, 'list')).data.projectPath, null);
+
+  const browserToken = new URL(result.structuredContent.url).pathname.split('/')[1];
+  assert.equal((await perform(browserToken, 'list')).ok, false);
+  assert.equal((await perform('a'.repeat(64), 'list')).ok, false);
+  assert.equal((await perform(personalApp, 'unknown')).ok, false);
+  const nativeUrl = new URL('/' + personalApp + '/', result.structuredContent.url);
+  assert.equal((await fetch(nativeUrl)).status, 410);
 });

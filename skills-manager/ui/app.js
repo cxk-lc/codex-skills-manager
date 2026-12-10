@@ -1,4 +1,5 @@
 const byId = (id) => document.getElementById(id);
+const nativeBridge = window.skillManagerNative;
 const sourceButtons = [...document.querySelectorAll('[data-source]')];
 const scopeButtons = [...document.querySelectorAll('[data-scope]')];
 const sourceForm = byId('source-form');
@@ -13,6 +14,11 @@ const updateDialog = byId('update-dialog');
 const updateForm = byId('update-source-form');
 const updateError = byId('update-error');
 const updateConfirm = byId('update-confirm');
+const projectDialog = byId('project-dialog');
+const projectForm = byId('project-form');
+const projectInput = byId('project-input');
+const projectError = byId('project-error');
+const chooseProject = byId('choose-project');
 
 const sourceSettings = {
   github: {
@@ -49,8 +55,10 @@ let updateItem;
 let updatePreview;
 let updateRequest = 0;
 let updateWriting = false;
+let projectBusy = false;
 
 async function api(action, payload = {}) {
+  if (nativeBridge) return nativeBridge.call(action, payload);
   const response = await fetch(new URL('api/' + action, location.href), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -238,9 +246,49 @@ async function previewSource(source) {
 function reflectProject(projectPath, loading) {
   const text = byId('project-name');
   text.textContent = projectPath || (loading ? '正在读取…' : '未绑定项目');
-  text.title = projectPath || '可从指定本地项目的 Codex 对话重新打开面板。';
+  text.title = projectPath || (nativeBridge ? '选择本地项目，或继续管理个人 Skill。' : '可从指定本地项目的 Codex 对话重新打开面板。');
+  chooseProject.textContent = projectPath ? '更换项目' : '选择项目';
   byId('project-scope-option').disabled = !projectPath;
   if (!projectPath) byId('install-scope').value = 'personal';
+}
+
+function openProjectDialog() {
+  if (sourceBusy || statusWrites > 0) {
+    notify('请等当前操作完成后再切换项目。', 'error');
+    return;
+  }
+  setMessage(projectError, '');
+  projectInput.value = inventory.projectPath || '';
+  byId('clear-project').hidden = !inventory.projectPath;
+  projectDialog.showModal();
+}
+
+async function withProjectRequest(work) {
+  if (projectBusy) return;
+  projectBusy = true;
+  setMessage(projectError, '');
+  const controls = [...projectDialog.querySelectorAll('button, input')];
+  for (const control of controls) control.disabled = true;
+  try {
+    await work();
+  } catch (error) {
+    setMessage(projectError, describeError(error));
+  } finally {
+    projectBusy = false;
+    for (const control of controls) control.disabled = false;
+  }
+}
+
+async function selectProject(projectPath) {
+  const selected = await api('setProject', { projectPath });
+  clearInstallPreview();
+  updateSourceControls();
+  inventory = { items: [], projectPath: selected.projectPath, loading: true, error: null };
+  reflectProject(selected.projectPath, true);
+  renderInventory();
+  notify('');
+  projectDialog.close();
+  await refreshInventory();
 }
 
 async function refreshInventory() {
@@ -477,6 +525,28 @@ byId('refresh').addEventListener('click', () => {
   notify('');
   refreshInventory();
 });
+if (nativeBridge) {
+  chooseProject.hidden = false;
+  chooseProject.addEventListener('click', openProjectDialog);
+  byId('browse-project').addEventListener('click', () => withProjectRequest(async () => {
+    const { path } = await api('pickFolder', { purpose: 'project' });
+    if (path) projectInput.value = path;
+  }));
+  byId('clear-project').addEventListener('click', () => withProjectRequest(() => selectProject(null)));
+  projectForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const value = projectInput.value.trim();
+    if (!value) {
+      setMessage(projectError, '请输入本地项目文件夹的绝对路径。');
+      projectInput.focus();
+      return;
+    }
+    withProjectRequest(() => selectProject(value));
+  });
+  projectDialog.addEventListener('cancel', (event) => {
+    if (projectBusy) event.preventDefault();
+  });
+}
 
 byId('update-source-kind').addEventListener('change', () => {
   byId('update-source-input').value = '';

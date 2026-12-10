@@ -42,7 +42,8 @@ ul { margin: 0; padding: 0; list-style: none; }
 .page-heading h1 { font-size: clamp(31px, 4.5vw, 43px); font-weight: 730; line-height: 1.16; letter-spacing: -.05em; }
 .page-heading p { margin-top: 10px; font-size: 14px; color: var(--muted); line-height: 1.65; }
 .project-badge { background: #eef4ee; border: 1px solid #d9e5d8; border-radius: 12px; display: flex; align-items: center; gap: 10px; padding: 9px 13px; min-width: 0; max-width: min(42vw, 450px); }
-.project-badge > div { min-width: 0; }
+.project-badge > div { flex: 1 1 auto; min-width: 0; }
+.project-badge button { flex: 0 0 auto; min-height: 32px; padding: 5px 8px; }
 .project-label { color: var(--muted); display: block; font-size: 11px; margin-bottom: 3px; }
 #project-name { display: block; font-size: 12px; font-weight: 630; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .folder-icon { position: relative; display: block; background: #d2e8d9; border: 1px solid #9fc7af; border-radius: 3px; width: 18px; height: 13px; flex: 0 0 auto; }
@@ -140,6 +141,7 @@ dialog::backdrop { background: #182f2563; }
 .dialog-close { font-size: 20px; line-height: 1; width: 31px; min-height: 31px; padding: 0; }
 .dialog-body { padding: 17px 21px 21px; }
 .dialog-body input, .dialog-body select, .update-hint { margin-bottom: 11px; }
+#project-form .input-with-action input { margin-bottom: 0; }
 .dialog-actions { display: flex; gap: 7px; justify-content: end; margin-top: 15px; }
 .comparison { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
 .comparison > div { display: grid; gap: 5px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); min-width: 0; }

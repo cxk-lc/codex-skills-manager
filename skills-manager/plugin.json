@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "skills-manager",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "在 Windows 本机的可视化面板中安装、更新和配置 Codex Skill。",
   "author": {
     "name": "CreateInstaller"
@@ -16,7 +16,7 @@
         "developerName": "CreateInstaller",
         "category": "Developer Tools",
         "capabilities": ["Interactive"],
-        "defaultPrompt": "打开技能管理器。调用 open_skill_manager 时，如果当前聊天有项目目录，请传入它的绝对路径，否则只打开个人技能。"
+        "defaultPrompt": "打开技能管理器。主入口在 Codex 左侧栏。若从当前项目聊天调用面板，传入项目目录的绝对路径。"
       }
     }
   }
