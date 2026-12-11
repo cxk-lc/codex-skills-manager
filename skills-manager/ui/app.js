@@ -2,6 +2,10 @@ const byId = (id) => document.getElementById(id);
 const nativeBridge = window.skillManagerNative;
 const sourceButtons = [...document.querySelectorAll('[data-source]')];
 const scopeButtons = [...document.querySelectorAll('[data-scope]')];
+const viewButtons = [...document.querySelectorAll('[data-view-option]')];
+const inventoryList = byId('inventory-list');
+const detailsDialog = byId('skill-details-dialog');
+const layoutPreference = 'codex-skills-manager.layout';
 const sourceForm = byId('source-form');
 const sourceInput = byId('source-input');
 const sourceVersion = byId('source-version');
@@ -54,7 +58,7 @@ let inventoryFilter = 'all';
 let inventory = { items: [], projectPath: null, loading: true, error: null };
 let inventoryRequest = 0;
 const statusWrites = new Set();
-const expandedSkills = new Set();
+const inventoryRows = new Map();
 const availableUpdates = new Map();
 let updateItem;
 let updatePreview;
@@ -111,7 +115,7 @@ function sourceName(source) {
   return sourceSettings[source?.kind]?.name || '来源未记录';
 }
 
-function keepDialogOpen(dialog, isBusy) {
+function keepDialogOpen(dialog, isBusy = () => false) {
   let pressedBackdrop = false;
   function isBackdrop(event) {
     if (event.target !== dialog) return false;
@@ -317,7 +321,6 @@ async function selectProject(projectPath) {
   const selected = await api('setProject', { projectPath });
   clearInstallPreview();
   availableUpdates.clear();
-  expandedSkills.clear();
   updateSourceControls();
   inventory = { items: [], projectPath: selected.projectPath, loading: true, error: null };
   reflectProject(selected.projectPath, true);
@@ -348,6 +351,24 @@ async function refreshInventory() {
   }
 }
 
+function openSkillDetails(item) {
+  byId('skill-details-name').textContent = item.name;
+  byId('skill-detail-intro').hidden = !item.description;
+  byId('skill-detail-description').textContent = item.description || '';
+  byId('skill-detail-scope').textContent = scopeLabels[item.scope] || item.scope;
+  byId('skill-detail-status').textContent = statusLabels[item.status];
+  byId('skill-detail-version').textContent = item.version || '未声明版本';
+  const declared = item.declaredVersion !== item.version ? item.declaredVersion : '';
+  byId('skill-detail-declared-field').hidden = !declared;
+  byId('skill-detail-declared').textContent = declared || '';
+  byId('skill-detail-path').textContent = item.path;
+  byId('skill-detail-revision').textContent = item.revision || '无';
+  byId('skill-detail-origin').textContent = item.source?.input || '未记录';
+  setMessage(byId('skill-detail-readonly'), item.writable ? '' : item.error || '由系统或插件维护');
+  detailsDialog.showModal();
+  detailsDialog.querySelector('.overlay-body').scrollTop = 0;
+}
+
 function makeSkillRow(item) {
   const row = byId('skill-row').content.firstElementChild.cloneNode(true);
   const place = (selector, value) => {
@@ -355,39 +376,19 @@ function makeSkillRow(item) {
   };
   row.dataset.scope = item.scope;
   row.dataset.state = item.status;
-  row.dataset.readonly = String(!item.writable);
   row.dataset.skillId = item.id;
   place('.skill-name', item.name);
   place('.skill-description', item.description || '');
   place('.skill-scope', scopeLabels[item.scope] || item.scope);
   place('.skill-version', versionLabel(item.version, item.revision));
   place('.skill-source', sourceName(item.source));
-  place('.skill-path', item.path);
-  place('.skill-revision', item.revision || '无');
-  place('.skill-origin', item.source?.input || '未记录');
-  if (item.declaredVersion && item.declaredVersion !== item.version) {
-    row.querySelector('.declared-label').hidden = false;
-    const declared = row.querySelector('.skill-declared');
-    declared.hidden = false;
-    declared.textContent = item.declaredVersion;
-  }
-  const description = row.querySelector('.skill-description');
-  description.hidden = !item.description;
-  description.title = item.description || '';
+  row.querySelector('.skill-description').hidden = !item.description;
   const statusField = row.querySelector('.status-field');
   const statusSelect = statusField.querySelector('select');
   const updateButton = row.querySelector('.update-button');
-  const details = row.querySelector('.skill-details');
-  details.open = expandedSkills.has(item.id);
-  details.addEventListener('toggle', () => {
-    if (!row.isConnected) return;
-    if (details.open) expandedSkills.add(item.id);
-    else expandedSkills.delete(item.id);
-  });
-  details.querySelector('.close-details').addEventListener('click', () => {
-    details.open = false;
-    details.querySelector('summary').focus();
-  });
+  const details = row.querySelector('.skill-details-button');
+  details.setAttribute('aria-label', '详情 · ' + item.name);
+  details.addEventListener('click', () => openSkillDetails(item));
   statusField.dataset.state = item.status;
   statusSelect.value = item.status;
   statusSelect.setAttribute('aria-label', item.name + '的调用方式');
@@ -433,34 +434,55 @@ function hasUpdate(item) {
 }
 
 function renderInventory() {
-  const query = byId('item-search').value.trim().toLocaleLowerCase();
+  const focused = document.activeElement;
+  const focusedId = focused?.closest('[data-skill-id]')?.dataset.skillId;
+  const focusedAction = focused?.dataset.cardAction;
+  inventoryRows.clear();
   const counts = { all: inventory.items.length, personal: 0, project: 0, provided: 0 };
-  const results = inventory.items.filter((item) => {
-    const provided = item.scope === 'system' || item.scope === 'plugin';
-    const group = provided ? 'provided' : item.scope;
-    counts[group] += 1;
-    return (inventoryFilter === 'all' || inventoryFilter === group)
-      && (!query || [item.name, item.description, item.version, item.revision, item.declaredVersion]
-        .some((field) => field?.toString().toLocaleLowerCase().includes(query)));
-  });
+  for (const item of inventory.items) {
+    counts[scopeGroup(item)] += 1;
+    inventoryRows.set(item.id, makeSkillRow(item));
+  }
   for (const badge of document.querySelectorAll('[data-scope-count]')) {
     badge.textContent = counts[badge.dataset.scopeCount];
   }
-  const list = byId('inventory-list');
-  list.replaceChildren(...results.map(makeSkillRow));
-  list.hidden = !results.length;
-  byId('inventory-state').hidden = results.length > 0;
+  inventoryList.replaceChildren(...inventoryRows.values());
+  filterInventory();
+  const row = inventoryRows.get(focusedId);
+  if (row && !row.hidden && focusedAction) {
+    const action = row.querySelector('[data-card-action="' + focusedAction + '"]');
+    const target = action && !action.hidden && !action.disabled ? action : row.querySelector('.skill-details-button');
+    target.focus({ preventScroll: true });
+  }
+}
+
+function scopeGroup(item) {
+  return item.scope === 'system' || item.scope === 'plugin' ? 'provided' : item.scope;
+}
+
+function filterInventory() {
+  const query = byId('item-search').value.trim().toLocaleLowerCase();
+  let visible = 0;
+  for (const item of inventory.items) {
+    const matches = (inventoryFilter === 'all' || inventoryFilter === scopeGroup(item))
+      && (!query || [item.name, item.description, item.version, item.revision, item.declaredVersion]
+        .some((field) => field?.toString().toLocaleLowerCase().includes(query)));
+    inventoryRows.get(item.id).hidden = !matches;
+    if (matches) visible += 1;
+  }
+  inventoryList.hidden = !visible;
+  byId('inventory-state').hidden = visible > 0;
   const countText = inventory.loading
     ? '正在读取技能列表…'
-    : results.length === inventory.items.length
+    : visible === inventory.items.length
       ? '共 ' + inventory.items.length + ' 个技能'
-      : '显示 ' + results.length + ' / ' + inventory.items.length + ' 个技能';
+      : '显示 ' + visible + ' / ' + inventory.items.length + ' 个技能';
   byId('count').dataset.base = countText;
   reflectUpdateMarkers();
   if (inventory.error) {
     byId('inventory-state-title').textContent = '无法读取技能列表';
     byId('inventory-state-description').textContent = inventory.error;
-    if (results.length) notify(inventory.error, 'error');
+    if (visible) notify(inventory.error, 'error');
   } else if (inventory.loading) {
     byId('inventory-state-title').textContent = '正在读取技能列表';
     byId('inventory-state-description').textContent = '正在检查此电脑上的 Skill。';
@@ -474,21 +496,27 @@ function renderInventory() {
 }
 
 function reflectUpdateMarkers() {
-  const itemById = new Map(inventory.items.map((item) => [item.id, item]));
   let updateCount = 0;
-  for (const row of byId('inventory-list').children) {
-    const item = itemById.get(row.dataset.skillId);
-    const hasNewVersion = !!item && hasUpdate(item);
+  for (const item of inventory.items) {
+    const row = inventoryRows.get(item.id);
+    const hasNewVersion = hasUpdate(item);
     const button = row.querySelector('.skill-update-available');
     button.hidden = !hasNewVersion;
     if (hasNewVersion) {
       const { label } = availableUpdates.get(item.id);
       button.textContent = '可更新到 ' + label;
-      updateCount += 1;
+      if (!row.hidden) updateCount += 1;
     }
   }
   const count = byId('count');
   count.textContent = count.dataset.base + (updateCount ? ' · ' + updateCount + ' 个可更新' : '');
+}
+
+function applyInventoryView(view) {
+  inventoryList.dataset.layout = view;
+  for (const button of viewButtons) {
+    button.setAttribute('aria-pressed', String(button.dataset.viewOption === view));
+  }
 }
 
 function reflectUpdateSource() {
@@ -632,10 +660,27 @@ for (const button of scopeButtons) {
   button.addEventListener('click', () => {
     inventoryFilter = button.dataset.scope;
     for (const control of scopeButtons) control.setAttribute('aria-pressed', String(control === button));
-    renderInventory();
+    filterInventory();
   });
 }
-byId('item-search').addEventListener('input', renderInventory);
+try {
+  if (localStorage.getItem(layoutPreference) === 'grid') applyInventoryView('grid');
+} catch {
+  // A sandboxed Codex panel may block storage.
+}
+for (const button of viewButtons) {
+  button.addEventListener('click', () => {
+    const view = button.dataset.viewOption;
+    applyInventoryView(view);
+    try {
+      localStorage.setItem(layoutPreference, view);
+    } catch {
+      // The selected view still works until this panel closes.
+    }
+  });
+}
+keepDialogOpen(detailsDialog);
+byId('item-search').addEventListener('input', filterInventory);
 byId('refresh').addEventListener('click', () => {
   notify('');
   refreshInventory();

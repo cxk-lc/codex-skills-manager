@@ -59,18 +59,30 @@
           <button type="button" data-scope="project" aria-pressed="false" aria-label="当前项目"><span class="scope-label-desktop">当前项目</span><span class="scope-label-narrow">项目</span><span data-scope-count="project"></span></button>
           <button type="button" data-scope="provided" aria-pressed="false" aria-label="系统与插件"><span class="scope-label-desktop">系统与插件</span><span class="scope-label-narrow">内置</span><span data-scope-count="provided"></span></button>
         </div>
-        <label class="inventory-search">
-          <span class="sr-only">搜索已安装技能</span>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" stroke-width="1.5"></circle><path d="M11 11L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path></svg>
-          <input id="item-search" type="search" autocomplete="off" placeholder="按名称、简介或版本筛选">
-        </label>
+        <div class="inventory-tools">
+          <label class="inventory-search">
+            <span class="sr-only">搜索已安装技能</span>
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" stroke-width="1.5"></circle><path d="M11 11L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path></svg>
+            <input id="item-search" type="search" autocomplete="off" placeholder="按名称、简介或版本筛选">
+          </label>
+          <div class="view-options" role="group" aria-label="技能展示方式">
+            <button type="button" data-view-option="list" aria-pressed="true" aria-controls="inventory-list">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5 4h8M5 8h8M5 12h8M2.8 4h.1m-.1 4h.1m-.1 4h.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+              列表
+            </button>
+            <button type="button" data-view-option="grid" aria-pressed="false" aria-controls="inventory-list">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 2.5H7V7H2.5zM9 2.5h4.5V7H9zM2.5 9H7v4.5H2.5zM9 9h4.5v4.5H9z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/></svg>
+              宫格
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="inventory-state" id="inventory-state">
         <h2 id="inventory-state-title">正在读取技能列表</h2>
         <p id="inventory-state-description">正在检查此电脑上的 Skill。</p>
       </div>
-      <ul id="inventory-list" class="inventory-list" hidden></ul>
+      <ul id="inventory-list" class="inventory-list" role="list" data-layout="list" hidden></ul>
     </section>
 
     <footer class="workbench-footer">
@@ -261,58 +273,64 @@
     </footer>
   </dialog>
 
+  <dialog id="skill-details-dialog" class="overlay overlay-modal" aria-labelledby="skill-details-name">
+    <header class="overlay-head">
+      <div>
+        <h2 id="skill-details-name"></h2>
+        <p>技能详情</p>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="quiet-button dialog-close" aria-label="关闭详情">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </form>
+    </header>
+    <div class="overlay-body skill-detail-body">
+      <section id="skill-detail-intro">
+        <h3>技能简介</h3>
+        <p id="skill-detail-description"></p>
+      </section>
+      <dl class="skill-detail-fields">
+        <div><dt>安装范围</dt><dd id="skill-detail-scope"></dd></div>
+        <div><dt>调用方式</dt><dd id="skill-detail-status"></dd></div>
+        <div><dt>版本</dt><dd id="skill-detail-version"></dd></div>
+        <div id="skill-detail-declared-field" hidden><dt>技能声明版本</dt><dd id="skill-detail-declared"></dd></div>
+        <div><dt>版本标识</dt><dd id="skill-detail-revision"></dd></div>
+        <div class="skill-detail-wide"><dt>安装路径</dt><dd id="skill-detail-path"></dd></div>
+        <div class="skill-detail-wide"><dt>记录来源</dt><dd id="skill-detail-origin"></dd></div>
+      </dl>
+      <p class="hint" id="skill-detail-readonly" hidden></p>
+    </div>
+  </dialog>
+
   <template id="skill-row">
     <li class="skill-row">
-      <div class="skill-main">
-        <div class="skill-heading">
-          <h3 class="skill-name"></h3>
-          <span class="skill-version"></span>
-          <button type="button" class="skill-update-available" hidden></button>
-        </div>
-        <p class="skill-description"></p>
-        <div class="skill-meta">
-          <span class="skill-scope"></span>
-          <span class="skill-source"></span>
-        </div>
-      </div>
-      <div class="skill-actions">
-        <label class="status-field">
-          <span class="sr-only">调用方式</span>
-          <select>
-            <option value="auto">允许自动调用</option>
-            <option value="manual">仅手动调用</option>
-            <option value="disabled">禁用</option>
-          </select>
-        </label>
-        <button type="button" class="quiet-button update-button">检查更新</button>
-        <details class="skill-details">
-          <summary>详情</summary>
-          <div class="skill-details-content">
-            <div class="skill-details-heading">
-              <strong>安装详情</strong>
-              <button class="close-details" type="button" aria-label="关闭详情">关闭</button>
-            </div>
-            <dl>
-              <div class="skill-detail-path">
-                <dt>安装路径</dt>
-                <dd class="skill-path"></dd>
-              </div>
-              <div>
-                <dt>版本标识</dt>
-                <dd class="skill-revision"></dd>
-              </div>
-              <div class="skill-declared-item">
-                <dt class="declared-label" hidden>技能声明版本</dt>
-                <dd class="skill-declared" hidden></dd>
-              </div>
-              <div>
-                <dt>记录来源</dt>
-                <dd class="skill-origin"></dd>
-              </div>
-            </dl>
+      <article class="skill-card">
+        <div class="skill-main">
+          <header class="skill-heading">
+            <h2 class="skill-name"></h2>
+            <span class="skill-version"></span>
+          </header>
+          <p class="skill-description"></p>
+          <div class="skill-meta">
+            <span class="skill-scope"></span>
+            <span class="skill-source"></span>
+            <button type="button" class="skill-update-available" data-card-action="available-update" hidden></button>
           </div>
-        </details>
-      </div>
+        </div>
+        <footer class="skill-actions">
+          <label class="status-field">
+            <span class="sr-only">调用方式</span>
+            <select data-card-action="status">
+              <option value="auto">允许自动调用</option>
+              <option value="manual">仅手动调用</option>
+              <option value="disabled">禁用</option>
+            </select>
+          </label>
+          <button type="button" class="quiet-button update-button" data-card-action="update">检查更新</button>
+          <button type="button" class="quiet-button skill-details-button" data-card-action="details" aria-haspopup="dialog" aria-controls="skill-details-dialog">详情</button>
+        </footer>
+      </article>
     </li>
   </template>
 

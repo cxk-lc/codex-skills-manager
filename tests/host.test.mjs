@@ -171,6 +171,10 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
   assert.match(widget.text, /id="open-install"[\s\S]+id="inventory-title">已安装技能/);
   assert.match(widget.text, /<dialog id="install-dialog"[\s\S]+form="install-form"[^>]+id="install-submit"/);
   assert.match(widget.text, /<dialog id="project-dialog"[\s\S]+<dialog id="update-dialog"/);
+  assert.match(widget.text, /data-view-option="list" aria-pressed="true"[\s\S]+data-view-option="grid" aria-pressed="false"/);
+  assert.match(widget.text, /<ul id="inventory-list"[^>]+data-layout="list"/);
+  assert.match(widget.text, /<dialog id="skill-details-dialog"[\s\S]+id="skill-detail-description"/);
+  assert.match(widget.text, /<article class="skill-card">/);
   assert.match(widget.text, /:root\[data-theme="dark"\]\s*\{\s*color-scheme: dark/);
   assert.match(widget.text, /<style>[\s\S]+<\/style>/);
   assert.match(widget.text, /<script type="module">[\s\S]+<\/script>/);
