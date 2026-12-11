@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createManager } from '../skills-manager/server/manager.mjs';
-import { applySkillRule, configRules, skillEnabled } from '../skills-manager/server/state.mjs';
+import { applySkillRule, configRules, removeSkillRule, skillEnabled } from '../skills-manager/server/state.mjs';
 
 async function writeSkill(root, name, version, body = '测试正文') {
   const folder = path.join(root, name);
@@ -134,4 +134,247 @@ test('禁用配置保留外部规则，支持以路径重新启用以及处理 i
   assert.equal(skillEnabled(configRules(applySkillRule(next, skill, false)), skill), false);
   const inline = '[skills]\nconfig = [{name="abc",enabled=false}]\n';
   assert.equal(skillEnabled(configRules(applySkillRule(inline, skill, true)), skill), true);
+});
+
+test('卸载移出安装、只清除选中的托管记录与规则，支持重新安装', async (t) => {
+  const { dispatch, codexHome, scratch } = await fixture(t);
+  const name = 'remove-sample';
+  const sourceRoot = path.join(scratch, 'sources');
+  const source = { kind: 'local', input: await writeSkill(sourceRoot, name, '1.0.0') };
+  const config = path.join(codexHome, 'config.toml');
+  const registry = path.join(codexHome, 'skills-manager', 'installs.json');
+  const skillPath = path.join(codexHome, 'skills', name, 'SKILL.md');
+  const preference = [
+    '# 用户的精确路径配置', '[[skills.config]]', 'path = ' + JSON.stringify(skillPath), 'enabled = true', '',
+  ].join('\n');
+  await fs.mkdir(codexHome, { recursive: true });
+  await fs.writeFile(config, preference);
+
+  const install = async (scope, status) => {
+    const preview = await dispatch('preview', { source });
+    const { items } = await dispatch('install', { scope, status, token: preview.token, keys: [preview.candidates[0].key] });
+    return items[0];
+  };
+  const original = await install('personal', 'disabled');
+  const project = await install('project', 'disabled');
+  assert.equal(original.uninstallable, true);
+  assert.equal(original.uninstallBackupPath, path.join(codexHome, '.skills-manager-backups'));
+  assert.equal(project.uninstallable, true);
+  assert.match(await fs.readFile(config, 'utf8'), /Skills Manager override/);
+
+  await writeSkill(sourceRoot, name, '1.1.0');
+  const update = await dispatch('checkUpdate', { id: original.id });
+  assert.ok(update.token);
+  const removed = await dispatch('uninstall', { id: original.id });
+  assert.equal(removed.item.id, original.id);
+  assert.equal(path.dirname(removed.backup), path.join(codexHome, '.skills-manager-backups'));
+  await assert.rejects(fs.stat(original.path), { code: 'ENOENT' });
+  assert.match(await fs.readFile(path.join(removed.backup, 'SKILL.md'), 'utf8'), /1\.0\.0/);
+  const snapshot = await dispatch('list');
+  assert.deepEqual(snapshot.items.map((skill) => skill.id), [project.id]);
+  const finalConfig = await fs.readFile(config, 'utf8');
+  assert.ok(finalConfig.startsWith(preference));
+  const rules = configRules(finalConfig).map((rule) => ({ ...rule }));
+  assert.deepEqual(rules, [{ path: original.path, enabled: true }, { path: project.path, enabled: false }]);
+  const records = JSON.parse(await fs.readFile(registry, 'utf8'));
+  assert.deepEqual(Object.keys(records), [project.id]);
+
+  await writeSkill(sourceRoot, name, '1.0.0');
+  const reinstalled = await install('personal', 'auto');
+  assert.equal(reinstalled.id, original.id);
+  assert.equal(reinstalled.status, 'auto');
+  await assert.rejects(dispatch('update', { id: reinstalled.id, token: update.token }), /预览已失效/);
+});
+
+test('可卸载旧版独立 Skill，项目 Skill 只能在对应项目中卸载', async (t) => {
+  const { dispatch, home, project, scratch } = await fixture(t);
+  const personalRoots = path.join(home, '.agents', 'skills');
+  const legacy = await writeSkill(path.join(personalRoots, 'collection'), 'old-skill', '0.1');
+  const projectSkill = await writeSkill(path.join(project, '.agents', 'skills'), 'project-only', '0.2');
+  const { items } = await dispatch('list');
+  const independent = items.find((item) => item.path === path.join(legacy, 'SKILL.md'));
+  const scoped = items.find((item) => item.path === path.join(projectSkill, 'SKILL.md'));
+  assert.equal(independent.source, null);
+  assert.equal(independent.uninstallable, true);
+  assert.equal(scoped.uninstallable, true);
+  await assert.rejects(dispatch('uninstall', { id: scoped.id }, null), /不在当前范围/);
+  await assert.rejects(dispatch('uninstall', { id: scoped.id }, scratch), /不在当前范围/);
+
+  const removed = await dispatch('uninstall', { id: independent.id });
+  assert.equal(path.dirname(removed.backup), path.join(path.dirname(personalRoots), '.skills-manager-backups'));
+  assert.match(await fs.readFile(path.join(removed.backup, 'SKILL.md'), 'utf8'), /old-skill/);
+  assert.match(await fs.readFile(scoped.path, 'utf8'), /project-only/);
+  assert.deepEqual((await dispatch('list')).items.map((item) => item.id), [scoped.id]);
+  await dispatch('uninstall', { id: scoped.id });
+  assert.equal((await dispatch('list')).items.length, 0);
+});
+
+test('不能卸载配置的扫描根、系统、插件或链接 Skill', async (t) => {
+  const { dispatch, codexHome, home, project, scratch } = await fixture(t);
+  await writeSkill(codexHome, 'skills', '1');
+  await writeSkill(path.join(project, '.agents'), 'skills', '1');
+  await writeSkill(path.join(codexHome, 'skills', '.system'), 'system-skill', '1');
+  await writeSkill(path.join(codexHome, 'plugins', 'cache', 'market', 'plugin', '1', 'skills'), 'plugin-skill', '1');
+  const legacyRoot = path.join(home, '.agents', 'skills');
+  await fs.mkdir(legacyRoot, { recursive: true });
+  const linked = await writeSkill(scratch, 'linked-target', '1');
+  await fs.symlink(linked, path.join(legacyRoot, 'local-link'), process.platform === 'win32' ? 'junction' : 'dir');
+  const { items } = await dispatch('list');
+  assert.equal(items.length, 5);
+  for (const item of items) {
+    assert.equal(item.uninstallable, false);
+    await assert.rejects(dispatch('uninstall', { id: item.id }), /独立 Skill 文件夹|不在当前范围/);
+    assert.match(await fs.readFile(item.path, 'utf8'), /测试正文/);
+  }
+});
+
+test('配置或安装记录写入失败时回退卸载', async (t) => {
+  for (const failedFile of ['config.toml', 'installs.json']) {
+    await t.test(failedFile, async (t) => {
+      const { dispatch, codexHome, scratch } = await fixture(t);
+      const source = { kind: 'local', input: await writeSkill(scratch, 'rollback-skill', '1') };
+      const preview = await dispatch('preview', { source });
+      const { items: [installed] } = await dispatch('install', {
+        token: preview.token, keys: [preview.candidates[0].key], scope: 'personal', status: 'disabled',
+      });
+      const config = path.join(codexHome, 'config.toml');
+      const registry = path.join(codexHome, 'skills-manager', 'installs.json');
+      const originalConfig = await fs.readFile(config, 'utf8');
+      const originalRegistry = await fs.readFile(registry, 'utf8');
+      const rename = fs.rename;
+      t.mock.method(fs, 'rename', async (from, to) => {
+        if (to === (failedFile === 'config.toml' ? config : registry)) throw new Error('测试写入失败');
+        return rename(from, to);
+      });
+      await assert.rejects(dispatch('uninstall', { id: installed.id }), /测试写入失败/);
+      assert.match(await fs.readFile(installed.path, 'utf8'), /rollback-skill/);
+      assert.equal(await fs.readFile(config, 'utf8'), originalConfig);
+      assert.equal(await fs.readFile(registry, 'utf8'), originalRegistry);
+      assert.deepEqual(await fs.readdir(path.join(codexHome, '.skills-manager-backups')), []);
+      assert.equal((await dispatch('list')).items[0].status, 'disabled');
+    });
+  }
+});
+
+test('卸载清除托管精确规则时保留用户 TOML 和多行值内的相同文字', () => {
+  const skill = { name: 'abc', path: path.resolve('abc', 'SKILL.md') };
+  const marker = ['# Skills Manager override', '[[skills.config]]', 'path = ' + JSON.stringify(skill.path), 'enabled = false'].join('\n');
+  const before = "sample = '''\n" + marker + "\n'''\nmodel = \"fixture\"\n";
+  const config = applySkillRule(before, skill, false);
+  assert.equal(configRules(config).length, 1);
+  assert.equal(removeSkillRule(config, skill), before);
+  const editedRule = config + 'name = "external"\n';
+  assert.equal(removeSkillRule(editedRule, skill), editedRule);
+  const inline = '[skills]\nconfig = [{path=' + JSON.stringify(skill.path) + ',enabled=false}]\n';
+  assert.equal(removeSkillRule(inline, skill), inline);
+});
+
+test('卸载可在自定义目录备份，跨卷移动回退为复制完整文件', async (t) => {
+  const { dispatch, project, scratch } = await fixture(t);
+  const source = await writeSkill(path.join(project, '.agents', 'skills'), 'portable', '1');
+  const contents = Buffer.from([0, 1, 255, 12]);
+  await fs.mkdir(path.join(source, 'node_modules'));
+  await fs.writeFile(path.join(source, 'node_modules', 'support.bin'), contents);
+  const { items: [installed] } = await dispatch('list');
+  const backupPath = path.join(scratch, '用户备份', '我的技能');
+  const rename = fs.rename;
+  let crossVolumeMoves = 0;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (path.dirname(to) === backupPath && path.basename(path.dirname(from)).startsWith('.skills-manager-uninstall-')) {
+      crossVolumeMoves++;
+      throw Object.assign(new Error('different volumes'), { code: 'EXDEV' });
+    }
+    return rename(from, to);
+  });
+  const result = await dispatch('uninstall', { id: installed.id, backup: true, backupPath });
+  assert.equal(crossVolumeMoves, 1);
+  assert.equal(path.dirname(result.backup), backupPath);
+  assert.equal(result.cleanupPending, undefined);
+  assert.deepEqual(await fs.readFile(path.join(result.backup, 'node_modules', 'support.bin')), contents);
+  await assert.rejects(fs.stat(source), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readdir(backupPath), [path.basename(result.backup)]);
+  assert.deepEqual(await fs.readdir(path.join(project, '.agents')), ['skills']);
+});
+
+test('卸载拒绝不安全的备份路径，保留技能和其他文件', async (t) => {
+  const { dispatch, project, scratch } = await fixture(t);
+  const scanRoot = path.join(project, '.agents', 'skills');
+  const original = await writeSkill(scanRoot, 'preserve', '1');
+  const notFolder = path.join(scratch, 'existing.txt');
+  const linked = path.join(scratch, 'backup-link');
+  await fs.writeFile(notFolder, '无关文件');
+  await fs.symlink(project, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  const { items: [installed] } = await dispatch('list');
+  for (const [backupPath, error] of [
+    ['relative-folder', /绝对路径/],
+    [notFolder, /必须是文件夹/],
+    [path.join(linked, 'backups'), /符号链接或目录联接/],
+    [path.join(scanRoot, 'under-scan'), /扫描目录之外/],
+    [path.join(original, 'inside-skill'), /扫描目录之外/],
+  ]) {
+    await assert.rejects(dispatch('uninstall', { id: installed.id, backup: true, backupPath }), error);
+  }
+  await assert.rejects(dispatch('uninstall', { id: installed.id, backup: false, backupPath: scratch }), /备份选项无效/);
+  assert.match(await fs.readFile(installed.path, 'utf8'), /preserve/);
+  assert.equal(await fs.readFile(notFolder, 'utf8'), '无关文件');
+});
+
+test('取消备份时卸载永久清理专属暂存目录，保留外部链接目标', async (t) => {
+  const { dispatch, codexHome, scratch } = await fixture(t);
+  const original = await writeSkill(path.join(codexHome, 'skills'), 'delete-without-backup', '1');
+  const outside = await writeSkill(scratch, 'outside', '1');
+  await fs.symlink(outside, path.join(original, 'outside'), process.platform === 'win32' ? 'junction' : 'dir');
+  const { items: [installed] } = await dispatch('list');
+  const result = await dispatch('uninstall', { id: installed.id, backup: false });
+  assert.equal(result.backup, null);
+  assert.equal(result.cleanupPending, undefined);
+  assert.match(await fs.readFile(path.join(outside, 'SKILL.md'), 'utf8'), /outside/);
+  assert.deepEqual(await fs.readdir(codexHome), ['skills', 'skills-manager']);
+  await assert.rejects(fs.stat(original), { code: 'ENOENT' });
+});
+
+test('永久清理失败时回报残留目录，仍从列表移除 Skill', async (t) => {
+  const { dispatch, codexHome } = await fixture(t);
+  await writeSkill(path.join(codexHome, 'skills'), 'locked-skill', '1');
+  const { items: [installed] } = await dispatch('list');
+  const rm = fs.rm;
+  t.mock.method(fs, 'rm', async (target, options) => {
+    if (path.basename(target).startsWith('.skills-manager-uninstall-')) throw new Error('测试清理失败');
+    return rm(target, options);
+  });
+  const result = await dispatch('uninstall', { id: installed.id, backup: false });
+  assert.equal(result.backup, null);
+  assert.equal(path.dirname(result.cleanupPending), codexHome);
+  assert.match(await fs.readFile(path.join(result.cleanupPending, 'locked-skill', 'SKILL.md'), 'utf8'), /locked-skill/);
+  assert.equal((await dispatch('list')).items.length, 0);
+});
+
+test('跨卷备份或永久卸载在配置写入失败后恢复原位置', async (t) => {
+  for (const backup of [true, false]) {
+    await t.test(backup ? '跨卷' : '永久卸载', async (t) => {
+      const { dispatch, codexHome, scratch } = await fixture(t);
+      const source = { kind: 'local', input: await writeSkill(scratch, 'before-commit', '1') };
+      const preview = await dispatch('preview', { source });
+      const { items: [installed] } = await dispatch('install', {
+        token: preview.token, keys: [preview.candidates[0].key], scope: 'personal', status: 'disabled',
+      });
+      const backupPath = path.join(scratch, 'custom');
+      const config = path.join(codexHome, 'config.toml');
+      const rename = fs.rename;
+      t.mock.method(fs, 'rename', async (from, to) => {
+        if (to === config) throw new Error('测试配置写入失败');
+        if (path.dirname(to) === backupPath && path.basename(path.dirname(from)).startsWith('.skills-manager-uninstall-')) {
+          throw Object.assign(new Error('different volumes'), { code: 'EXDEV' });
+        }
+        return rename(from, to);
+      });
+      await assert.rejects(dispatch('uninstall', {
+        id: installed.id, backup, ...(backup ? { backupPath } : {}),
+      }), /测试配置写入失败/);
+      assert.equal((await dispatch('list')).items[0].status, 'disabled');
+      assert.match(await fs.readFile(installed.path, 'utf8'), /before-commit/);
+      assert.ok(!(await fs.readdir(codexHome)).some(name => name.startsWith('.skills-manager-uninstall-')));
+      if (backup) assert.deepEqual(await fs.readdir(backupPath), []);
+    });
+  }
 });

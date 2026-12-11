@@ -278,7 +278,7 @@
     <header class="overlay-head">
       <div>
         <h2 id="skill-details-name"></h2>
-        <p>技能详情</p>
+        <p id="skill-details-caption">技能详情</p>
       </div>
       <form method="dialog">
         <button type="submit" class="quiet-button dialog-close" aria-label="关闭详情">
@@ -286,7 +286,7 @@
         </button>
       </form>
     </header>
-    <div class="overlay-body skill-detail-body">
+    <div class="overlay-body skill-detail-body" id="skill-detail-body">
       <section id="skill-detail-intro">
         <h3>技能简介</h3>
         <p id="skill-detail-description"></p>
@@ -302,6 +302,41 @@
       </dl>
       <p class="hint" id="skill-detail-readonly" hidden></p>
     </div>
+    <form id="skill-uninstall-form" class="overlay-body skill-detail-body" aria-labelledby="skill-details-caption" hidden>
+      <p id="skill-uninstall-description">卸载后，这个 Skill 会从 Codex 的技能列表移除。</p>
+      <dl class="skill-detail-fields">
+        <div><dt>安装范围</dt><dd id="skill-uninstall-scope"></dd></div>
+        <div class="skill-detail-wide"><dt>安装目录</dt><dd id="skill-uninstall-path"></dd></div>
+      </dl>
+      <label class="uninstall-backup-toggle" for="skill-uninstall-backup">
+        <input type="checkbox" id="skill-uninstall-backup" name="backup" checked>
+        卸载前保留备份
+      </label>
+      <div id="skill-uninstall-backup-settings" class="overlay-field">
+        <label for="skill-uninstall-backup-mode">备份位置</label>
+        <select id="skill-uninstall-backup-mode" name="backupMode">
+          <option value="default">默认备份文件夹</option>
+          <option value="custom">自定义文件夹</option>
+        </select>
+        <p id="skill-uninstall-backup-default" class="hint mono-item"></p>
+        <div id="skill-uninstall-backup-custom" class="overlay-field" hidden>
+          <label for="skill-uninstall-backup-path">自定义备份路径</label>
+          <div class="input-with-action">
+            <input id="skill-uninstall-backup-path" name="backupPath" type="text" spellcheck="false" placeholder="例如 D:\Skill Backups">
+            <button id="skill-uninstall-browse" class="quiet-button" type="button">浏览</button>
+          </div>
+        </div>
+      </div>
+      <p id="skill-uninstall-permanent" class="inline-error" role="status" hidden>卸载会永久删除上述安装目录，插件无法恢复其中的文件。</p>
+      <p class="inline-error" id="skill-uninstall-error" role="alert" hidden></p>
+    </form>
+    <footer class="overlay-footer" id="skill-detail-footer" hidden>
+      <button type="button" id="skill-detail-uninstall" class="button button-danger" aria-controls="skill-uninstall-form">卸载 Skill</button>
+      <div class="overlay-actions" id="skill-uninstall-actions" hidden>
+        <button type="button" id="skill-uninstall-cancel" class="quiet-button">取消</button>
+        <button type="submit" id="skill-uninstall-confirm" class="button button-danger" form="skill-uninstall-form">确认卸载</button>
+      </div>
+    </footer>
   </dialog>
 
   <template id="skill-row">

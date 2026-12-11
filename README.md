@@ -27,6 +27,7 @@ codex plugin add skills-manager@createinstaller-local
 - **本地文件夹**：点击「选择文件夹」或粘贴路径。文件夹应包含 `SKILL.md`，配套文件会一并复制。源目录内容变化后可重新检查更新。
 - **已有独立 Skill**：列表会读取其声明版本。缺少来源的条目可在检查更新时指定一个包含同名 Skill 的来源。更新前显示当前版和候选版，确认后才应用。更新保留调用方式，旧版保存在安装目录的相邻 `.skills-manager-backups` 中。
 - **调用方式**：允许自动调用由 Codex 按任务选择。仅手动调用时用 `$技能名`。禁用保留安装文件。改完可新开聊天验证，配置尚未刷新时重启 Codex。系统与插件附带的 Skill 在列表中供查看。
+- **卸载**可在个人或项目 Skill 的「详情」中操作。确认安装目录后，可以使用默认备份文件夹、自选备份文件夹，或取消备份并删除安装文件。
 
 个人目录默认使用 `CODEX_HOME/skills`。项目 Skill 放在项目的 `.agents/skills`，安装来源与版本记录保存在本机 `CODEX_HOME/skills-manager/installs.json`。
 

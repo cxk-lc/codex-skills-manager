@@ -37,7 +37,7 @@ test('local panel serves the UI and isolates project and personal sessions', asy
     dispatch: (action, body, projectPath) => ({ action, body, projectPath }),
   }, {
     uiDirectory: pathToFileURL(root + sep),
-    pickFolderImpl: async () => ({ path: null }),
+    pickFolderImpl: async (_signal, purpose) => ({ path: purpose === 'backup' ? root : null }),
   });
   t.after(() => browser.close());
 
@@ -68,6 +68,7 @@ test('local panel serves the UI and isolates project and personal sessions', asy
     });
   }
   assert.deepEqual(await (await post(first.url, 'pickFolder', {})).json(), { ok: true, data: { path: null } });
+  assert.deepEqual(await (await post(first.url, 'pickFolder', { purpose: 'backup' })).json(), { ok: true, data: { path: root } });
   const changed = await post(personal.url, 'setProject', { projectPath: firstProject });
   assert.deepEqual(await changed.json(), { ok: true, data: { projectPath: await realpath(firstProject) } });
   const otherProject = await post(second.url, 'list', {});
@@ -162,6 +163,7 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
   assert.deepEqual(tool._meta['openai/ui'].entrypoints, [{ type: 'global' }]);
   assert.equal(action.name, 'skill_manager_action');
   assert.deepEqual(action._meta.ui.visibility, ['app']);
+  assert.ok(action.inputSchema.properties.action.enum.includes('uninstall'));
   const uri = tool._meta.ui.resourceUri;
   const { resources: [resource] } = await call('resources/list');
   assert.equal(resource.uri, uri);
@@ -174,6 +176,9 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
   assert.match(widget.text, /data-view-option="list" aria-pressed="true"[\s\S]+data-view-option="grid" aria-pressed="false"/);
   assert.match(widget.text, /<ul id="inventory-list"[^>]+data-layout="list"/);
   assert.match(widget.text, /<dialog id="skill-details-dialog"[\s\S]+id="skill-detail-description"/);
+  assert.match(widget.text, /id="skill-uninstall-form"[\s\S]+id="skill-uninstall-confirm"[^>]+form="skill-uninstall-form"/);
+  assert.match(widget.text, /type="checkbox" id="skill-uninstall-backup"[^>]+checked/);
+  assert.match(widget.text, /id="skill-uninstall-backup-mode"[\s\S]+id="skill-uninstall-backup-path"[\s\S]+id="skill-uninstall-permanent"/);
   assert.match(widget.text, /<article class="skill-card">/);
   const overlayLayout = widget.text.match(/\.overlay\s*\{([^}]+)\}/)?.[1] ?? '';
   assert.match(overlayLayout, /\bposition:\s*fixed/);
@@ -238,8 +243,19 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
   });
   assert.equal(install.ok, true);
   const selectedInventory = await perform(personalApp, 'list');
-  assert.equal(selectedInventory.data.items.find((entry) => entry.name === 'sidebar-test-skill').status, 'manual');
+  const installedItem = selectedInventory.data.items.find((entry) => entry.name === 'sidebar-test-skill');
+  assert.equal(installedItem.status, 'manual');
+  assert.equal(installedItem.uninstallable, true);
+  assert.equal(installedItem.uninstallBackupPath, join(await realpath(renamedProject), '.agents', '.skills-manager-backups'));
   assert.equal((await perform(projectApp, 'list')).data.items.some((entry) => entry.name === 'sidebar-test-skill'), false);
+  assert.equal((await perform(projectApp, 'uninstall', { id: installedItem.id })).ok, false);
+  const backupPath = join(temporary, 'chosen-backups');
+  const removed = await perform(personalApp, 'uninstall', { id: installedItem.id, backup: true, backupPath });
+  assert.equal(removed.ok, true);
+  assert.equal(removed.data.item.id, installedItem.id);
+  assert.ok(removed.data.backup.startsWith(backupPath + sep));
+  assert.match(await readFile(join(removed.data.backup, 'SKILL.md'), 'utf8'), /MCP transport integration test/);
+  assert.equal((await perform(personalApp, 'list')).data.items.some(entry => entry.id === installedItem.id), false);
   assert.equal((await perform(personalApp, 'setProject', { projectPath: null })).data.projectPath, null);
   assert.equal((await perform(personalApp, 'list')).data.projectPath, null);
 

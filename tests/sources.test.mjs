@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -195,4 +197,84 @@ test('GitHub pinned directory and SKILL.md links stage a skill and retain its re
   const replay = await prepareSource(collection.candidates[1].source);
   t.after(replay.dispose);
   assert.deepEqual(replay.candidates.map(row => row.name), ['sample']);
+});
+
+test('GitHub archive body timeout falls back to pinned files for skill folders only', async t => {
+  const sha = '29fa4496481f2bf9e08914ef18de2a1783b35697';
+  const files = new Map([
+    ['.agents/skills/sample/SKILL.md', skill('sample')],
+    ['.agents/skills/sample/references/guide.md', 'Supplementary material.'],
+    ['.agents/skills/other/SKILL.md', skill('other')],
+    ['unrelated-large-file.bin', 'This must not be downloaded.'],
+  ]);
+  const commands = [];
+  const tree = [...files].map(([name, data]) => {
+    const oid = createHash('sha1').update('blob ' + Buffer.byteLength(data) + '\0').update(data).digest('hex');
+    return '100644 blob ' + oid + '\t' + name + '\0';
+  }).join('');
+  t.mock.method(childProcess, 'execFile', (command, args, _options, callback) => {
+    assert.equal(command, 'git');
+    commands.push(args);
+    const stdout = args.includes('ls-remote') ? sha + '\tHEAD\n' : args.includes('ls-tree') ? tree : '';
+    callback(null, stdout, '');
+  });
+  const downloaded = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.hostname === 'codeload.github.com') return new Response(new ReadableStream({
+      start(controller) { controller.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError')); },
+    }));
+    assert.equal(url.hostname, 'raw.githubusercontent.com');
+    const prefix = '/owner/repo/' + sha + '/';
+    assert.ok(url.pathname.startsWith(prefix));
+    const name = url.pathname.slice(prefix.length);
+    downloaded.push(name);
+    return new Response(files.get(name));
+  });
+
+  const prepared = await prepareSource({ kind: 'github', input: 'https://github.com/owner/repo' });
+  t.after(prepared.dispose);
+  assert.ok(commands.some(args => args.includes('--bare') && args.includes('--template=')));
+  assert.ok(commands.some(args => args.includes('fetch') && args.includes('--filter=blob:none')));
+  assert.ok(!commands.some(args => args.includes('checkout')));
+  assert.deepEqual(prepared.candidates.map(({ key, revision }) => [key, revision]), [
+    ['.agents/skills/other', sha], ['.agents/skills/sample', sha],
+  ]);
+  assert.deepEqual(downloaded.sort(), [...files.keys()].filter(name => name.startsWith('.agents/')).sort());
+  const sample = prepared.candidates[1];
+  assert.equal(await readFile(path.join(sample.root, 'references', 'guide.md'), 'utf8'), 'Supplementary material.');
+
+  downloaded.length = 0;
+  const replay = await prepareSource(sample.source);
+  t.after(replay.dispose);
+  assert.deepEqual(replay.candidates.map(({ key }) => key), [sample.key]);
+  assert.deepEqual(downloaded.sort(), [...files.keys()].filter(name => name.startsWith(sample.key + '/')).sort());
+});
+
+test('GitHub fallback verifies each fetched file against the pinned tree', async t => {
+  const sha = '29fa4496481f2bf9e08914ef18de2a1783b35697';
+  const metadata = skill('sample');
+  const correct = createHash('sha1').update('blob ' + Buffer.byteLength(metadata) + '\0').update(metadata).digest('hex');
+  t.mock.method(childProcess, 'execFile', (_command, args, _options, callback) => {
+    const stdout = args.includes('ls-tree') ? '100644 blob ' + correct + '\tsample/SKILL.md\0' : '';
+    callback(null, stdout, '');
+  });
+  t.mock.method(globalThis, 'fetch', async url => url.hostname === 'codeload.github.com'
+    ? new Response('large', { headers: { 'Content-Length': String(128 * 1024 * 1024) } })
+    : new Response(skill('modified')));
+  await assert.rejects(
+    () => prepareSource({ kind: 'github', input: 'https://github.com/owner/repo/tree/' + sha + '/sample' }),
+    /文件与锁定的提交不一致/,
+  );
+});
+
+test('SkillHub reports a timed-out response body in Chinese without a raw browser error', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    start(controller) { controller.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError')); },
+  })));
+  await assert.rejects(() => searchHub('test'), error => {
+    assert.equal(error.code, 'SOURCE_TIMEOUT');
+    assert.match(error.message, /SkillHub.*超时.*重试/);
+    assert.doesNotMatch(error.message, /aborted|TimeoutError/);
+    return true;
+  });
 });

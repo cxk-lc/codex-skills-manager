@@ -18,7 +18,7 @@ const uiDirectoryUrl = new URL('../ui/', import.meta.url);
 const maximumRequestBytes = 64 * 1024;
 const panelActions = [
   'list', 'pickFolder', 'setProject', 'search', 'preview', 'install',
-  'setStatus', 'checkUpdate', 'update',
+  'setStatus', 'checkUpdate', 'update', 'uninstall',
 ];
 const protocolVersions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const assets = {
@@ -123,15 +123,18 @@ async function normalizeProject(projectPath) {
 
 async function pickFolder(signal, purpose) {
   if (process.platform !== 'win32') return { path: null };
+  const description = {
+    project: 'Select the project folder',
+    backup: 'Select the folder for Skill backups',
+    skill: 'Select a folder containing SKILL.md',
+  }[purpose];
   const script = [
     '$ErrorActionPreference = "Stop"',
     '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
     'Add-Type -AssemblyName System.Windows.Forms',
     '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
-    purpose === 'project'
-      ? '$dialog.Description = "Select the project folder"'
-      : '$dialog.Description = "Select a folder containing SKILL.md"',
-    '$dialog.ShowNewFolderButton = $false',
+    '$dialog.Description = "' + description + '"',
+    '$dialog.ShowNewFolderButton = $' + (purpose === 'backup' ? 'true' : 'false'),
     'try { if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($dialog.SelectedPath) } } finally { $dialog.Dispose() }',
   ].join('\n');
   const { stdout } = await promisify(execFile)('powershell.exe', [
@@ -183,9 +186,10 @@ export async function startBrowserServer(manager, {
       return manager.dispatch(action, body, session.projectPath);
     }
     if (picking) throw httpError(409, '已有一个文件夹选择窗口。');
+    const purpose = ['backup', 'project'].includes(body.purpose) ? body.purpose : 'skill';
     picking = true;
     try {
-      return await pickFolderImpl(pickerLifetime.signal, body.purpose === 'project' ? 'project' : 'skill');
+      return await pickFolderImpl(pickerLifetime.signal, purpose);
     } finally {
       picking = false;
     }

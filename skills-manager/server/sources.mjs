@@ -1,20 +1,19 @@
-import { execFile } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { promisify } from 'node:util';
 import { parseDocument } from 'yaml';
 import yauzl from 'yauzl';
 
-const run = promisify(execFile);
 const stagePrefix = 'codex-skill-source-';
 const maxEntries = 15_000;
 const maxDownload = 64 * 1024 * 1024;
 const maxExtracted = 160 * 1024 * 1024;
 const maxSkillMd = 1024 * 1024;
+const remoteDeadline = 25_000;
 const hubOrigin = 'https://api.skillhub.cn';
 const hubHosts = new Set(['skillhub.cn', 'www.skillhub.cn', 'api.skillhub.cn', 'skillhub.cloud.tencent.com']);
 const hubPart = /^[a-z0-9][a-z0-9_.-]{0,127}$/i;
@@ -57,39 +56,57 @@ function validRemotePath(url, allowedHost) {
   return url.protocol === 'https:' && !url.username && !url.password && !url.port && allowedHost(url.hostname);
 }
 
-async function fetchBytes(input, { site, limit, accept, allowHost, headers = {} }) {
-  const signal = AbortSignal.timeout(25_000);
+function sourceError(code, message, cause) {
+  return Object.assign(new Error(message, { cause }), { code });
+}
+
+function requestError(site, signal, error, readingBody) {
+  if (signal.reason?.name === 'TimeoutError' || error?.name === 'TimeoutError'
+      || ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT'].includes(error?.cause?.code)) {
+    return sourceError('SOURCE_TIMEOUT', site + '超时，请检查网络后重试。', error);
+  }
+  return new Error(site + (readingBody ? ' 下载中断' : ' 请求失败') + '，请检查网络后重试。', { cause: error });
+}
+
+async function fetchBytes(input, { site, limit, accept, allowHost, headers = {}, parentSignal }) {
+  const deadline = AbortSignal.timeout(remoteDeadline);
+  const signal = parentSignal ? AbortSignal.any([deadline, parentSignal]) : deadline;
   let url = new URL(input);
   for (let redirects = 0; redirects < 5; redirects++) {
     if (!validRemotePath(url, allowHost)) throw new Error(site + ' 返回了非预期的下载地址。');
     const response = await fetch(url, { redirect: 'manual', signal, headers: { ...headers, Accept: accept } }).catch(error => {
-      throw new Error(site + ' 请求失败，请检查网络后重试。', { cause: error });
+      throw requestError(site, signal, error, false);
     });
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const redirect = response.headers.get('location');
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       if (!redirect) throw new Error(site + ' 重定向缺少下载地址。');
       if (url.origin !== new URL(redirect, url).origin) headers = {};
       url = new URL(redirect, url);
       continue;
     }
     if (!response.ok || !response.body) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       const rateLimited = response.status === 429 || (response.status === 403
         && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')));
       throw new Error(site + ' 请求失败（HTTP ' + response.status + '）。'
         + (rateLimited ? ' 请求频率达到上限，请稍后重试。' : ''));
     }
     if (Number(response.headers.get('content-length')) > limit) {
-      await response.body.cancel();
-      throw new Error(site + ' 返回的数据超过大小限制。');
+      await response.body.cancel().catch(() => {});
+      throw sourceError('SOURCE_TOO_LARGE', site + ' 返回的数据超过大小限制。');
     }
     const chunks = [];
     let length = 0;
-    for await (const chunk of response.body) {
-      length += chunk.byteLength;
-      if (length > limit) throw new Error(site + ' 返回的数据超过大小限制。');
-      chunks.push(chunk);
+    try {
+      for await (const chunk of response.body) {
+        length += chunk.byteLength;
+        if (length > limit) throw sourceError('SOURCE_TOO_LARGE', site + ' 返回的数据超过大小限制。');
+        chunks.push(chunk);
+      }
+    } catch (error) {
+      if (error?.code === 'SOURCE_TOO_LARGE') throw error;
+      throw requestError(site, signal, error, true);
     }
     return Buffer.concat(chunks, length);
   }
@@ -261,6 +278,32 @@ function githubLocation(input) {
   return { owner, repo, base, view, location };
 }
 
+async function runGit(args, cwd) {
+  return new Promise((resolve, reject) => {
+    childProcess.execFile('git', [
+      '-c', 'credential.helper=', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+      '-c', 'core.hooksPath=/dev/null', '--literal-pathspecs', ...args,
+    ], {
+      cwd, timeout: remoteDeadline, windowsHide: true, maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
+    }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve(stdout);
+    });
+  });
+}
+
+function gitHubGitError(error, phase) {
+  if (error.code === 'ENOENT') return new Error('GitHub 安装需要 Git for Windows，并将 git 加入 PATH。', { cause: error });
+  if (error.killed) {
+    return new Error('GitHub ' + phase + '超时，请检查网络后重试，或使用具体 Skill 目录链接。', { cause: error });
+  }
+  if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return new Error('GitHub ' + phase + '返回的目录信息过多，请使用具体 Skill 目录链接。', { cause: error });
+  }
+  return new Error('无法从 GitHub ' + phase + '。请检查网络并确认仓库为公开。', { cause: error });
+}
+
 async function resolveGitHub(info) {
   const { base, view, location } = info;
   const pinned = /^[a-f0-9]{40}$/i.test(location[0] ?? '');
@@ -273,16 +316,9 @@ async function resolveGitHub(info) {
   if (!lookups.length || lookups.length > 240) throw new Error('GitHub 分支或标签地址无效。');
   let stdout;
   try {
-    ({ stdout } = await run('git', [
-      '-c', 'credential.helper=', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-      'ls-remote', '--symref', base + '.git', ...lookups,
-    ], {
-      cwd: tmpdir(), timeout: 25_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never' },
-    }));
+    stdout = await runGit(['ls-remote', '--symref', base + '.git', ...lookups], tmpdir());
   } catch (error) {
-    if (error.code === 'ENOENT') throw new Error('GitHub 安装需要 Git for Windows，并将 git 加入 PATH。', { cause: error });
-    throw new Error('无法读取 GitHub 仓库。请检查网络并确认仓库为公开。', { cause: error });
+    throw gitHubGitError(error, '读取仓库版本');
   }
   const refs = new Map(stdout.split(/\r?\n/).flatMap(line => {
     const [sha, ref] = line.split('\t');
@@ -296,25 +332,136 @@ async function resolveGitHub(info) {
   throw new Error('GitHub 中找不到指定的分支、标签或提交。');
 }
 
-async function fetchGitHub(input) {
+async function prepareGitHub(input, key, stage) {
   const info = githubLocation(input);
   const { sha, ref, subtree } = await resolveGitHub(info);
   if (subtree.some(part => part.includes('/'))) throw new Error('GitHub 文件夹链接的目录有误。');
+  const selected = info.view === 'blob' ? subtree.slice(0, -1) : subtree;
   const root = 'https://codeload.github.com/' + info.owner + '/' + info.repo + '/zip/' + sha;
-  const zip = await fetchBytes(root, {
-    site: 'GitHub', limit: maxDownload, accept: 'application/zip', allowHost: host => host === 'codeload.github.com',
-  });
+  let base;
+  try {
+    const zip = await fetchBytes(root, {
+      site: 'GitHub 仓库归档', limit: maxDownload, accept: 'application/zip', allowHost: host => host === 'codeload.github.com',
+    });
+    const archive = path.join(stage, 'archive');
+    await mkdir(archive);
+    await extractZip(zip, archive);
+    const entries = await readdir(archive, { withFileTypes: true });
+    if (entries.length !== 1 || !entries[0].isDirectory()) throw new Error('GitHub 压缩包缺少仓库根目录。');
+    base = path.join(archive, entries[0].name);
+  } catch (error) {
+    if (!['SOURCE_TIMEOUT', 'SOURCE_TOO_LARGE'].includes(error?.code)) throw error;
+    base = await stageGitHubSkills(info, sha, selected, key, stage);
+  }
   const canonical = ref ? info.base + '/' + info.view + '/' + [ref, ...subtree].map(encodeURIComponent).join('/') : info.base;
-  return {
-    zip, input: canonical, revision: sha, subtree: info.view === 'blob' ? subtree.slice(0, -1) : subtree,
-  };
+  return { base, input: canonical, revision: sha, subtree: selected };
+}
+
+const inDirectory = (entry, directory) => !directory || entry === directory || entry.startsWith(directory + '/');
+
+async function stageGitHubSkills(info, sha, subtree, key, stage) {
+  const directory = subtree.join('/');
+  const hasKey = key !== undefined && key !== null && key !== '';
+  const selected = hasKey ? (key === '.' ? '' : splitPath(key).join('/')) : directory;
+  if (!inDirectory(selected, directory)) throw new Error('所选技能超出源目录。');
+
+  const metadata = path.join(stage, 'git-metadata');
+  await mkdir(metadata);
+  let tree;
+  try {
+    await runGit(['init', '--bare', '--template='], metadata);
+    await runGit(['fetch', '--no-auto-maintenance', '--no-tags', '--depth=1', '--filter=blob:none', info.base + '.git', sha], metadata);
+    tree = await runGit(['ls-tree', '-r', '-z', '--full-tree', sha, '--', ...(selected ? [selected] : [])], metadata);
+  } catch (error) {
+    throw gitHubGitError(error, '读取技能目录');
+  }
+
+  const entries = tree.split('\0').filter(Boolean).map(line => {
+    const delimiter = line.indexOf('\t');
+    const [mode, type, oid] = line.slice(0, delimiter).split(' ');
+    return { mode, type, oid, relative: line.slice(delimiter + 1) };
+  });
+  const directories = entries.filter(entry => entry.relative === 'SKILL.md' || entry.relative.endsWith('/SKILL.md'))
+    .map(entry => entry.relative.slice(0, -'SKILL.md'.length).replace(/\/$/, ''))
+    .filter(candidate => inDirectory(candidate, selected) && (!hasKey || candidate === selected))
+    .sort((first, second) => first.length - second.length);
+  const roots = [];
+  for (const candidate of directories) {
+    if (!roots.some(root => inDirectory(candidate, root))) roots.push(candidate);
+    if (roots.length > 100) throw new Error('来源包含过多技能，请提供更具体的目录。');
+  }
+  if (!roots.length) throw new Error(hasKey ? '所选技能在源版本中已不存在。' : '所选来源没有找到 SKILL.md。');
+
+  const seenPaths = new Map();
+  const entriesToDownload = entries.filter(entry => roots.some(root => inDirectory(entry.relative, root)))
+    .flatMap(entry => {
+      const parts = splitPath(entry.relative);
+      if (parts.some(part => vcsNames.has(part.toLowerCase()))) return [];
+      if (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode)) {
+        throw new Error('GitHub 技能目录包含符号链接或不支持的文件类型。');
+      }
+      recordPortablePath(parts, false, seenPaths);
+      return [{ ...entry, parts }];
+    });
+  if (entriesToDownload.length > maxEntries) throw new Error('技能文件过多，请提供更具体的目录。');
+
+  const output = path.join(stage, 'github-skills');
+  await mkdir(output);
+  const controller = new AbortController();
+  const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(remoteDeadline)]);
+  const stats = { count: 0, bytes: 0 };
+  let next = 0;
+  let failure;
+  async function downloadFiles() {
+    try {
+      while (!deadline.aborted && next < entriesToDownload.length) {
+        const entry = entriesToDownload[next++];
+        const url = ['https://raw.githubusercontent.com', info.owner, info.repo, sha, ...entry.parts.map(encodeURIComponent)].join('/');
+        const bytes = await fetchBytes(url, {
+          site: 'GitHub 技能文件下载',
+          limit: entry.parts.at(-1) === 'SKILL.md' ? maxSkillMd : maxDownload,
+          accept: 'application/octet-stream',
+          allowHost: host => host === 'raw.githubusercontent.com',
+          parentSignal: deadline,
+        });
+        enforceSize(stats, bytes.length);
+        const actualOid = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+        if (actualOid !== entry.oid) throw new Error('GitHub 技能文件与锁定的提交不一致，请使用实际的 Skill 目录链接后重试。');
+        const target = path.join(output, ...entry.parts);
+        await mkdir(path.dirname(target), { recursive: true });
+        await writeFile(target, bytes, { flag: 'wx' });
+      }
+    } catch (error) {
+      if (!failure) {
+        failure = error;
+        controller.abort();
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, entriesToDownload.length) }, downloadFiles));
+  if (failure) throw failure;
+  if (deadline.aborted) throw new Error('GitHub 技能文件下载超时，请检查网络后重试，或使用具体 Skill 目录链接。');
+  return output;
 }
 
 function enforceSize(stats, size = 0) {
   stats.count++;
   stats.bytes += size;
   if (stats.count > maxEntries || stats.bytes > maxExtracted) {
-    throw new Error('来源文件过多或解包后超过大小限制。');
+    throw sourceError('SOURCE_TOO_LARGE', '来源文件过多或解包后超过大小限制。');
+  }
+}
+
+function recordPortablePath(parts, directory, seenPaths) {
+  for (let index = 0; index < parts.length; index++) {
+    const relative = parts.slice(0, index + 1).join('/');
+    const folded = relative.normalize('NFC').toLowerCase();
+    const prior = seenPaths.get(folded);
+    const isDir = directory || index < parts.length - 1;
+    if (prior && (prior.relative !== relative || !prior.isDir || !isDir)) {
+      throw new Error('来源包含重名或大小写冲突的路径。');
+    }
+    seenPaths.set(folded, { relative, isDir });
   }
 }
 
@@ -333,16 +480,7 @@ async function extractZip(buffer, destination) {
       }
       const parts = splitPath(directory ? entry.fileName.slice(0, -1) : entry.fileName);
       if (parts.some(part => vcsNames.has(part.toLowerCase()))) continue;
-      for (let index = 0; index < parts.length; index++) {
-        const relative = parts.slice(0, index + 1).join('/');
-        const folded = relative.normalize('NFC').toLowerCase();
-        const prior = seenPaths.get(folded);
-        const isDir = directory || index < parts.length - 1;
-        if (prior && (prior.relative !== relative || !prior.isDir || !isDir)) {
-          throw new Error('压缩包包含重名或大小写冲突的路径。');
-        }
-        seenPaths.set(folded, { relative, isDir });
-      }
+      recordPortablePath(parts, directory, seenPaths);
       const target = path.join(destination, ...parts);
       await mkdir(directory ? target : path.dirname(target), { recursive: true });
       if (!directory) await pipeline(await zip.openReadStreamPromise(entry), createWriteStream(target, { flags: 'wx' }));
@@ -478,15 +616,14 @@ export async function prepareSource(source) {
         throw new Error('本地来源不能包含暂存目录，请选择具体的技能文件夹。');
       }
       await snapshotFolder(input, stage, { count: 0, bytes: 0 });
+    } else if (kind === 'github') {
+      remote = await prepareGitHub(input, key, stage);
+      input = remote.input;
+      base = remote.base;
     } else {
-      remote = kind === 'github' ? await fetchGitHub(input) : await fetchHub(input, version);
+      remote = await fetchHub(input, version);
       input = remote.input;
       await extractZip(remote.zip, stage);
-      if (kind === 'github') {
-        const entries = await readdir(stage, { withFileTypes: true });
-        if (entries.length !== 1 || !entries[0].isDirectory()) throw new Error('GitHub 压缩包缺少仓库根目录。');
-        base = path.join(stage, entries[0].name);
-      }
     }
     const selectedRoot = path.join(base, ...(remote.subtree ?? []));
     const directories = await findSkills(base, selectedRoot, kind === 'skillhub' ? null : key, kind);

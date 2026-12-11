@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
 import { parse, parseDocument, isMap } from 'yaml';
 
@@ -32,14 +33,16 @@ export async function atomicWrite(filename, text, expected) {
   }
   await fs.mkdir(path.dirname(filename), { recursive: true });
   const temp = path.join(path.dirname(filename), '.__skills-manager-' + randomUUID());
+  let renamed = false;
   try {
     await fs.writeFile(temp, text, { flag: 'wx' });
     if (expected !== undefined && (await optionalText(filename)) !== expected) {
       throw new Error('文件已被其他程序修改。请刷新后再试。');
     }
     await fs.rename(temp, filename);
+    renamed = true;
   } finally {
-    await fs.rm(temp, { force: true });
+    if (!renamed) await fs.rm(temp, { force: true });
   }
 }
 
@@ -101,11 +104,51 @@ export function skillEnabled(rules, skill) {
   return enabled;
 }
 
+function onlyRemovesExactRule(source, updated, skillPath) {
+  const before = configData(source);
+  let after;
+  try {
+    after = configData(updated);
+  } catch {
+    return false;
+  }
+  const rules = before.skills?.config;
+  const remaining = after.skills?.config ?? [];
+  if (!Array.isArray(rules) || !Array.isArray(remaining) || rules.length !== remaining.length + 1) return false;
+  const firstDifference = remaining.findIndex((rule, index) => !isDeepStrictEqual(rule, rules[index]));
+  const index = firstDifference === -1 ? rules.length - 1 : firstDifference;
+  const removed = rules[index];
+  if (typeof removed?.path !== 'string' || !path.isAbsolute(removed.path) || !samePath(removed.path, skillPath)
+    || Object.keys(removed).some((key) => key !== 'path' && key !== 'enabled')) return false;
+  rules.splice(index, 1);
+  if (!rules.length && !Object.hasOwn(after.skills ?? {}, 'config')) {
+    delete before.skills.config;
+    if (!after.skills && !Object.keys(before.skills).length) delete before.skills;
+  }
+  return isDeepStrictEqual(before, after);
+}
+
+export function removeSkillRule(source, skill) {
+  if (!source) return source;
+  let updated = source;
+  for (const match of [...source.matchAll(ownRule)].reverse()) {
+    let rulePath;
+    try {
+      rulePath = JSON.parse(match[1]);
+    } catch {
+      continue;
+    }
+    if (!path.isAbsolute(rulePath) || !samePath(rulePath, skill.path)) continue;
+    const candidate = updated.slice(0, match.index) + updated.slice(match.index + match[0].length);
+    // Identical text can occur inside a TOML multiline value or an edited table.
+    if (onlyRemovesExactRule(updated, candidate, skill.path)) updated = candidate;
+  }
+  return updated;
+}
+
 export function applySkillRule(source, skill, enabled) {
   if (skillEnabled(configRules(source), skill) === enabled) return source;
-  const remaining = (source ?? '').replace(ownRule, (full, encodedPath) => {
-    return samePath(JSON.parse(encodedPath), skill.path) ? '' : full;
-  });
+  const remaining = removeSkillRule(source ?? '', skill);
   if (skillEnabled(configRules(remaining), skill) === enabled) return remaining;
   const newline = (source ?? '').includes('\r\n') ? '\r\n' : '\n';
   const rule = { path: skill.path, enabled };

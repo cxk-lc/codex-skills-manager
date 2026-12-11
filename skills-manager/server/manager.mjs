@@ -5,12 +5,54 @@ import { prepareSource, searchGitHub, searchHub } from './sources.mjs';
 import {
   applySkillRule, assertNoLinks, atomicWrite, configRules, createLock, defaultLocations,
   isImplicit, optionalText, overridePolicy, pathExists, policyFilename, readSkillHeader, samePath,
-  skillEnabled,
+  removeSkillRule, skillEnabled,
 } from './state.mjs';
 
 const statuses = new Set(['auto', 'manual', 'disabled']);
 const cacheLifetime = 15 * 60 * 1000;
 const keyFor = (value) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
+
+function isBelow(root, folder) {
+  const relative = path.relative(root, folder);
+  return Boolean(relative) && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+function defaultBackupRoot(root) {
+  return path.join(path.dirname(root), '.skills-manager-backups');
+}
+
+async function resolveBackupRoot(requested) {
+  const value = typeof requested === 'string' ? requested.trim() : '';
+  const windows = process.platform === 'win32';
+  if (!value || !path.isAbsolute(value) || value.includes('\0') || (windows && !/^[a-z]:[\\/]/i.test(value))) {
+    throw new Error('请输入本机备份文件夹的绝对路径。');
+  }
+  const absolute = path.resolve(value);
+  const { root } = path.parse(absolute);
+  const segments = absolute.slice(root.length).split(path.sep).filter(Boolean);
+  if (windows && segments.some(segment => /[ .]$|[<>:"|?*\u0000-\u001f]|^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(segment))) {
+    throw new Error('备份文件夹路径包含 Windows 不支持的名称。');
+  }
+  await assertNoLinks(absolute);
+  const missing = [];
+  for (let current = absolute; ; current = path.dirname(current)) {
+    const stat = await fs.lstat(current).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (stat) {
+      if (!stat.isDirectory()) throw new Error('备份位置必须是文件夹。');
+      return path.join(await fs.realpath(current), ...missing);
+    }
+    if (path.dirname(current) === current) throw new Error('无法访问备份路径所在的驱动器。');
+    missing.unshift(path.basename(current));
+  }
+}
+
+async function removeUninstallArtifacts(folder, parent) {
+  if (!samePath(path.dirname(folder), parent)) throw new Error('无法确认卸载临时目录。');
+  await assertNoLinks(folder);
+  await fs.rm(folder, { recursive: true, force: true, maxRetries: 2 });
+}
 
 async function resolveProject(requested) {
   if (!requested) return { root: null, working: null };
@@ -168,6 +210,30 @@ export function createManager({
     await atomicWrite(configFile, updated, original);
   }
 
+  function writableRoots(project) {
+    const roots = [
+      { folder: userRoot, scope: 'personal' },
+      { folder: path.join(home, '.agents', 'skills'), scope: 'personal' },
+    ];
+    if (project.root) {
+      for (let current = project.working; ; current = path.dirname(current)) {
+        roots.push({ folder: path.join(current, '.agents', 'skills'), scope: 'project' });
+        if (samePath(current, project.root)) break;
+      }
+    }
+    return roots;
+  }
+
+  function uninstallRoot(item, roots) {
+    if (!item.writable) return null;
+    const folder = path.dirname(item.path);
+    if (roots.some((root) => samePath(folder, root.folder) || isBelow(folder, root.folder))) return null;
+    const managed = [path.join(userRoot, '.system'), path.join(codexHome, 'plugins', 'cache')];
+    if (managed.some((root) => samePath(folder, root) || isBelow(root, folder))) return null;
+    const root = roots.find((root) => isBelow(root.folder, folder));
+    return root?.scope === item.scope ? root.folder : null;
+  }
+
   async function inventory(project) {
     const { records } = await readRegistry();
     const rawConfig = await optionalText(configFile);
@@ -179,19 +245,14 @@ export function createManager({
       configurationError = error.message;
     }
 
-    const roots = [
-      scan(userRoot, 'personal', true),
-      scan(path.join(home, '.agents', 'skills'), 'personal', true),
+    const roots = writableRoots(project);
+    const scanScope = (scope) => roots.filter((root) => root.scope === scope).map(({ folder }) => scan(folder, scope, true));
+    const found = (await Promise.all([
+      ...scanScope('personal'),
       scan(path.join(userRoot, '.system'), 'system', false),
       pluginSkills(codexHome),
-    ];
-    if (project.root) {
-      for (let current = project.working; ; current = path.dirname(current)) {
-        roots.push(scan(path.join(current, '.agents', 'skills'), 'project', true));
-        if (samePath(current, project.root)) break;
-      }
-    }
-    const found = (await Promise.all(roots)).flat();
+      ...scanScope('project'),
+    ])).flat();
     const items = new Map();
     for (const foundSkill of found) {
       const filename = path.join(foundSkill.folder, 'SKILL.md');
@@ -232,6 +293,9 @@ export function createManager({
           item.error = error.message;
         }
       }
+      const uninstallFrom = uninstallRoot(item, roots);
+      item.uninstallable = Boolean(uninstallFrom);
+      item.uninstallBackupPath = uninstallFrom ? defaultBackupRoot(uninstallFrom) : null;
       items.set(id, item);
     }
     return {
@@ -372,6 +436,129 @@ export function createManager({
     });
   }
 
+  async function uninstall(body, project) {
+    return withLock(async () => {
+      const item = await find(body.id, project);
+      const roots = writableRoots(project);
+      const root = uninstallRoot(item, roots);
+      if (!root) throw new Error('只能卸载当前范围中的独立 Skill 文件夹。');
+      const keepBackup = body.backup === undefined ? true : body.backup;
+      if (typeof keepBackup !== 'boolean' || (!keepBackup && body.backupPath !== undefined)) {
+        throw new Error('备份选项无效。');
+      }
+      const target = path.dirname(item.path);
+      const stageParent = path.dirname(root);
+      let backupRoot;
+      if (keepBackup) {
+        backupRoot = body.backupPath === undefined ? defaultBackupRoot(root) : await resolveBackupRoot(body.backupPath);
+        const skillRoots = [...roots.map(({ folder }) => folder), path.join(codexHome, 'plugins', 'cache')];
+        if (skillRoots.some((folder) => samePath(backupRoot, folder) || isBelow(folder, backupRoot))
+          || backupRoot.split(path.sep).some((segment, index, segments) => (
+            segment.toLowerCase() === '.agents' && segments[index + 1]?.toLowerCase() === 'skills'
+          ))) {
+          throw new Error('备份目录必须位于 Codex 的 Skill 扫描目录之外。');
+        }
+        await assertNoLinks(backupRoot);
+        await fs.mkdir(backupRoot, { recursive: true });
+      }
+      const backup = backupRoot ? path.join(backupRoot, path.basename(target) + '-' + randomUUID()) : null;
+      const originalConfig = await optionalText(configFile);
+      const updatedConfig = removeSkillRule(originalConfig, item);
+      const registry = await readRegistry();
+      const hadRecord = Object.hasOwn(registry.records, item.id);
+      delete registry.records[item.id];
+      await assertNoLinks(item.path);
+
+      const stageDir = await fs.mkdtemp(path.join(stageParent, '.skills-manager-uninstall-'));
+      const staged = path.join(stageDir, path.basename(target));
+      let restoreFrom;
+      let copyDir;
+      let copiedBackup = false;
+      let configWritten = false;
+      try {
+        await fs.rename(target, staged);
+        restoreFrom = staged;
+        if (backup) {
+          await assertNoLinks(backupRoot);
+          try {
+            await fs.rename(staged, backup);
+            restoreFrom = backup;
+          } catch (error) {
+            if (error.code !== 'EXDEV') throw error;
+            copyDir = await fs.mkdtemp(path.join(backupRoot, '.skills-manager-copy-'));
+            const copy = path.join(copyDir, path.basename(target));
+            await fs.cp(staged, copy, {
+              recursive: true, dereference: false, verbatimSymlinks: true, force: false, errorOnExist: true,
+              preserveTimestamps: true,
+            });
+            await fs.rename(copy, backup);
+            copiedBackup = true;
+          }
+        }
+        await writeConfig(originalConfig, updatedConfig);
+        configWritten = true;
+        if (hadRecord) await writeRegistry(registry);
+      } catch (error) {
+        const recoveryErrors = [];
+        if (configWritten && originalConfig !== updatedConfig) {
+          try {
+            await assertNoLinks(configFile);
+            await restoreText(configFile, originalConfig, updatedConfig);
+          } catch (recoveryError) {
+            recoveryErrors.push(recoveryError);
+          }
+        }
+        if (restoreFrom) {
+          try {
+            if (await pathExists(target)) throw new Error('原 Skill 路径已被占用。');
+            await assertNoLinks(target);
+            await assertNoLinks(restoreFrom);
+            await fs.rename(restoreFrom, target);
+            restoreFrom = null;
+          } catch (recoveryError) {
+            recoveryErrors.push(recoveryError);
+          }
+        }
+        const leftover = [
+          [restoreFrom && isBelow(stageDir, restoreFrom) ? null : stageDir, stageParent],
+          [copiedBackup && !restoreFrom ? backup : null, backupRoot],
+          [copyDir, backupRoot],
+        ];
+        for (const [folder, parent] of leftover) {
+          if (!folder) continue;
+          try {
+            await removeUninstallArtifacts(folder, parent);
+          } catch (recoveryError) {
+            recoveryErrors.push(recoveryError);
+          }
+        }
+        if (recoveryErrors.length) {
+          const locations = [];
+          for (const location of [stageDir, backup, copyDir]) {
+            if (location && await pathExists(location).catch(() => true)) locations.push(location);
+          }
+          const message = locations.length ? '卸载未能完整回退。请检查这些位置：' + locations.join('；')
+            : '卸载未能完整回退。请检查 Codex 配置。';
+          throw new AggregateError([error, ...recoveryErrors], message);
+        }
+        throw error;
+      }
+      const cleanupPending = [];
+      for (const [folder, parent] of [[stageDir, stageParent], [copyDir, backupRoot]]) {
+        if (!folder) continue;
+        try {
+          await removeUninstallArtifacts(folder, parent);
+        } catch {
+          cleanupPending.push(folder);
+        }
+      }
+      for (const [token, session] of sessions) {
+        if (session.id === item.id) await consume(token).catch(() => {});
+      }
+      return { item, backup, ...(cleanupPending.length ? { cleanupPending: cleanupPending.join('；') } : {}) };
+    });
+  }
+
   async function previewUpdate(body, project) {
     const current = await find(body.id, project);
     const source = body.source ?? current.source;
@@ -467,6 +654,8 @@ export function createManager({
         return install(body, project);
       case 'setStatus':
         return changeStatus(body, project);
+      case 'uninstall':
+        return uninstall(body, project);
       case 'checkUpdate':
         return previewUpdate(body, project);
       case 'update':

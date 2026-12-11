@@ -5,6 +5,15 @@ const scopeButtons = [...document.querySelectorAll('[data-scope]')];
 const viewButtons = [...document.querySelectorAll('[data-view-option]')];
 const inventoryList = byId('inventory-list');
 const detailsDialog = byId('skill-details-dialog');
+const uninstallForm = byId('skill-uninstall-form');
+const uninstallButton = byId('skill-detail-uninstall');
+const uninstallCancel = byId('skill-uninstall-cancel');
+const uninstallConfirm = byId('skill-uninstall-confirm');
+const uninstallError = byId('skill-uninstall-error');
+const uninstallBackup = byId('skill-uninstall-backup');
+const uninstallBackupMode = byId('skill-uninstall-backup-mode');
+const uninstallBackupPath = byId('skill-uninstall-backup-path');
+const uninstallBrowse = byId('skill-uninstall-browse');
 const layoutPreference = 'codex-skills-manager.layout';
 const sourceForm = byId('source-form');
 const sourceInput = byId('source-input');
@@ -65,6 +74,9 @@ let updatePreview;
 let updateRequest = 0;
 let updateWriting = false;
 let projectBusy = false;
+let detailItem;
+let uninstallWriting = false;
+let uninstallPicking = false;
 
 async function api(action, payload = {}) {
   if (nativeBridge) return nativeBridge.call(action, payload);
@@ -402,6 +414,7 @@ async function refreshInventory() {
 }
 
 function openSkillDetails(item) {
+  detailItem = item;
   byId('skill-details-name').textContent = item.name;
   byId('skill-detail-intro').hidden = !item.description;
   byId('skill-detail-description').textContent = item.description || '';
@@ -415,8 +428,49 @@ function openSkillDetails(item) {
   byId('skill-detail-revision').textContent = item.revision || '无';
   byId('skill-detail-origin').textContent = item.source?.input || '未记录';
   setMessage(byId('skill-detail-readonly'), item.writable ? '' : item.error || '由系统或插件维护');
+  byId('skill-detail-footer').hidden = !item.uninstallable;
+  showUninstallConfirmation(false);
   detailsDialog.showModal();
   detailsDialog.querySelector('.overlay-body').scrollTop = 0;
+}
+
+function showUninstallConfirmation(visible) {
+  byId('skill-details-caption').textContent = visible ? '确认卸载' : '技能详情';
+  detailsDialog.toggleAttribute('data-uninstall', visible);
+  byId('skill-detail-body').hidden = visible;
+  uninstallForm.hidden = !visible;
+  uninstallButton.hidden = visible;
+  byId('skill-uninstall-actions').hidden = !visible;
+  setMessage(uninstallError, '');
+  if (visible) {
+    detailsDialog.setAttribute('aria-describedby', 'skill-uninstall-description');
+    uninstallForm.reset();
+    byId('skill-uninstall-backup-default').textContent = detailItem.uninstallBackupPath;
+    reflectUninstallOptions();
+    uninstallForm.scrollTop = 0;
+  } else {
+    detailsDialog.removeAttribute('aria-describedby');
+  }
+}
+
+function reflectUninstallOptions() {
+  const backup = uninstallBackup.checked;
+  const custom = backup && uninstallBackupMode.value === 'custom';
+  const busy = uninstallPicking || uninstallWriting;
+  byId('skill-uninstall-backup-settings').hidden = !backup;
+  byId('skill-uninstall-backup-default').hidden = custom;
+  byId('skill-uninstall-backup-custom').hidden = !custom;
+  byId('skill-uninstall-permanent').hidden = backup;
+  uninstallBackup.disabled = busy;
+  uninstallBackupMode.disabled = !backup || busy;
+  uninstallBackupPath.disabled = !custom || busy;
+  uninstallBrowse.disabled = !custom || busy;
+  uninstallCancel.disabled = busy;
+  uninstallConfirm.disabled = busy;
+  detailsDialog.querySelector('.dialog-close').disabled = busy;
+  if (backup) uninstallConfirm.removeAttribute('aria-describedby');
+  else uninstallConfirm.setAttribute('aria-describedby', 'skill-uninstall-permanent');
+  uninstallConfirm.textContent = uninstallWriting ? '正在卸载…' : backup ? '确认卸载' : '永久删除并卸载';
 }
 
 function makeSkillRow(item) {
@@ -734,7 +788,83 @@ for (const button of viewButtons) {
     }
   });
 }
-keepDialogOpen(detailsDialog);
+keepDialogOpen(detailsDialog, () => uninstallWriting || uninstallPicking);
+uninstallButton.addEventListener('click', () => {
+  if (!detailItem?.uninstallable) return;
+  byId('skill-uninstall-scope').textContent = scopeLabels[detailItem.scope];
+  byId('skill-uninstall-path').textContent = detailItem.path.replace(/[\\/]SKILL\.md$/i, '');
+  showUninstallConfirmation(true);
+  uninstallCancel.focus();
+});
+uninstallCancel.addEventListener('click', () => {
+  showUninstallConfirmation(false);
+  uninstallButton.focus();
+});
+for (const field of [uninstallBackup, uninstallBackupMode]) {
+  field.addEventListener('change', () => {
+    setMessage(uninstallError, '');
+    reflectUninstallOptions();
+  });
+}
+uninstallBackupPath.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+});
+uninstallBrowse.addEventListener('click', async () => {
+  if (uninstallBrowse.disabled) return;
+  uninstallPicking = true;
+  reflectUninstallOptions();
+  setMessage(uninstallError, '');
+  try {
+    const { path } = await api('pickFolder', { purpose: 'backup' });
+    if (path) uninstallBackupPath.value = path;
+  } catch (error) {
+    setMessage(uninstallError, describeError(error));
+  } finally {
+    uninstallPicking = false;
+    reflectUninstallOptions();
+    uninstallBrowse.focus();
+  }
+});
+uninstallForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (event.submitter !== uninstallConfirm || uninstallWriting || uninstallPicking
+    || uninstallForm.hidden || !detailItem?.uninstallable) return;
+  const { id, name } = detailItem;
+  const options = { id, backup: uninstallBackup.checked };
+  if (options.backup && uninstallBackupMode.value === 'custom') {
+    options.backupPath = uninstallBackupPath.value.trim();
+    if (!options.backupPath) {
+      setMessage(uninstallError, '请选择或填写本机备份文件夹的绝对路径。');
+      uninstallBackupPath.focus();
+      return;
+    }
+  }
+  uninstallWriting = true;
+  reflectUninstallOptions();
+  setMessage(uninstallError, '');
+  try {
+    const { backup, cleanupPending } = await api('uninstall', options);
+    const closed = new Promise(resolve => detailsDialog.addEventListener('close', resolve, { once: true }));
+    closeOverlay(detailsDialog);
+    await closed;
+    inventoryRequest += 1;
+    inventory.items = inventory.items.filter(item => item.id !== id);
+    availableUpdates.delete(id);
+    byId('refresh').disabled = statusWrites.size > 0;
+    renderInventory();
+    byId('item-search').focus({ preventScroll: true });
+    let message = '已卸载 ' + name + '。';
+    if (backup) message += '备份保存在 ' + backup + '。';
+    else if (!cleanupPending) message += '安装文件已永久删除。';
+    if (cleanupPending) message += '临时目录未能清理，请检查 ' + cleanupPending + '。';
+    notify(message, cleanupPending ? 'error' : 'success');
+  } catch (error) {
+    setMessage(uninstallError, describeError(error));
+  } finally {
+    uninstallWriting = false;
+    reflectUninstallOptions();
+  }
+});
 byId('item-search').addEventListener('input', filterInventory);
 byId('refresh').addEventListener('click', () => {
   notify('');

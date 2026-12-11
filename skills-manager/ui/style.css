@@ -82,6 +82,8 @@ button, input, select, summary { -webkit-tap-highlight-color: transparent; }
 .button:hover:enabled, .quiet-button:hover:enabled { background: var(--controlHover); }
 .button-primary { color: var(--white); border-color: transparent; background: var(--accent); font-weight: 600; }
 .button-primary:hover:enabled { background: var(--accentHover); }
+.button-danger { color: var(--error); border-color: var(--errorBorder); }
+.button-danger:hover:enabled { background: var(--errorBg); }
 .hint { font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
 .inline-error {
   border: 1px solid var(--errorBorder);
@@ -286,6 +288,12 @@ button, input, select, summary { -webkit-tap-highlight-color: transparent; }
 .skill-detail-wide { grid-column: 1 / -1; }
 .skill-detail-fields dt { color: var(--muted); margin-block-end: 3px; }
 .skill-detail-fields dd { font: .8125rem/1.5 var(--mono); overflow-wrap: anywhere; }
+#skill-uninstall-description { font-size: .875rem; line-height: 1.65; }
+#skill-details-dialog[data-uninstall] { height: 30rem; }
+#skill-uninstall-form { flex: 1 1 auto; min-block-size: 0; align-content: start; gap: 12px; }
+.uninstall-backup-toggle { display: flex; gap: 8px; align-items: center; min-block-size: 32px; font-size: .875rem; font-weight: 600; cursor: pointer; }
+#skill-uninstall-backup-default { overflow-wrap: anywhere; }
+#skill-uninstall-backup-path { font-family: var(--mono); }
 
 .workbench-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: var(--muted); padding: 0 2px; font-size: 13px; line-height: 1.45; }
 .workbench-footer p:first-child code { color: var(--ink); }
