@@ -10,3 +10,13 @@
 - [GitHub Release](https://github.com/cxk-lc/codex-skills-manager/releases/tag/v0.5.0) 附带 `Codex-Skills-Manager-Windows-v0.5.0.zip`。
 - 安装包 SHA-256 `311c47e7caf5b2068e621b3f687dce7e4b3f9efbf914ba72be2609056cf3065c`，与 GitHub 返回的摘要一致。
 - 本次为首个公开版本，后续可检出标签 `v0.5.0` 回到此发布基线。
+
+## v0.7.0 · 2026-12-12
+
+- 附注标签 `v0.7.0` 指向已验证的发布提交 `5302a18737074a23d4bb507ff8609f00098808fb`。
+- 修复大型 GitHub 仓库预览超时。增加卸载时备份开关与自选本机备份目录。
+- 用户已在 Windows Codex 验证 GitHub 预览和卸载备份，42 项自动测试通过。发布 ZIP 在隔离的 Codex 配置中安装成功。
+- 沿用已清理的公开历史。新增源码、可达历史和安装包均通过实际本机绝对路径检查。
+- [GitHub Release](https://github.com/cxk-lc/codex-skills-manager/releases/tag/v0.7.0) 附带 [Windows 安装包](https://github.com/cxk-lc/codex-skills-manager/releases/download/v0.7.0/Codex-Skills-Manager-Windows-v0.7.0.zip)。
+- 安装包 SHA-256 `f17e5565db4a13852c13c6bfa6051ad543175258f1d207d78053b30d9f43f283`，与 GitHub 上的附件摘要一致。
+- 上一公开版本为 `v0.5.0`，可在其 Release 中下载对应的 Windows 安装包。
