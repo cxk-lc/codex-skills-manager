@@ -10,6 +10,8 @@ const sourceError = byId('source-error');
 const sourceDrafts = new Map();
 const installForm = byId('install-form');
 const installSubmit = byId('install-submit');
+const installDialog = byId('install-dialog');
+const installError = byId('install-error');
 const updateDialog = byId('update-dialog');
 const updateForm = byId('update-source-form');
 const updateError = byId('update-error');
@@ -22,9 +24,9 @@ const chooseProject = byId('choose-project');
 
 const sourceSettings = {
   github: {
-    label: 'GitHub 链接',
+    label: 'GitHub 仓库、目录或 SKILL.md 链接',
     placeholder: 'https://github.com/用户/仓库',
-    hint: '支持公开仓库、Skill 目录或 SKILL.md 链接。',
+    hint: '支持公开仓库分支或固定提交链接，多 Skill 仓库可勾选安装。',
     name: 'GitHub',
   },
   skillhub: {
@@ -36,7 +38,7 @@ const sourceSettings = {
   local: {
     label: '本地 Skill 文件夹',
     placeholder: 'C:\\Skills\\my-skill',
-    hint: '选择或填写包含 SKILL.md 的文件夹。',
+    hint: '请选择或填写直接包含 SKILL.md 的文件夹。',
     name: '本地文件夹',
   },
 };
@@ -45,12 +47,15 @@ const statusLabels = { auto: '允许自动调用', manual: '仅手动调用', di
 
 let sourceKind = 'github';
 let sourceBusy = false;
+let installWriting = false;
 let installPreview;
 let searchPage;
 let inventoryFilter = 'all';
 let inventory = { items: [], projectPath: null, loading: true, error: null };
 let inventoryRequest = 0;
-let statusWrites = 0;
+const statusWrites = new Set();
+const expandedSkills = new Set();
+const availableUpdates = new Map();
 let updateItem;
 let updatePreview;
 let updateRequest = 0;
@@ -82,7 +87,8 @@ function setMessage(element, message) {
 function notify(message, kind = 'success') {
   const element = byId('notification');
   element.dataset.kind = kind;
-  setMessage(element, message);
+  element.hidden = !message;
+  byId('notification-text').textContent = message || '';
 }
 
 function describeError(error) {
@@ -101,6 +107,27 @@ function versionLabel(version, revision) {
   return version || short || '未声明版本';
 }
 
+function sourceName(source) {
+  return sourceSettings[source?.kind]?.name || '来源未记录';
+}
+
+function keepDialogOpen(dialog, isBusy) {
+  let pressedBackdrop = false;
+  function isBackdrop(event) {
+    if (event.target !== dialog) return false;
+    const { left, right, top, bottom } = dialog.getBoundingClientRect();
+    return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+  }
+  dialog.addEventListener('cancel', (event) => {
+    if (isBusy()) event.preventDefault();
+  });
+  dialog.addEventListener('pointerdown', (event) => { pressedBackdrop = isBackdrop(event); });
+  dialog.addEventListener('click', (event) => {
+    if (pressedBackdrop && isBackdrop(event) && !isBusy()) dialog.close();
+    pressedBackdrop = false;
+  });
+}
+
 function isHubReference(value) {
   return /^https?:\/\//i.test(value) || /^@[^/\s]+\/[^/\s]+$/.test(value);
 }
@@ -115,37 +142,40 @@ function clearInstallPreview() {
   installPreview = undefined;
   installForm.hidden = true;
   byId('candidate-list').replaceChildren();
+  setMessage(installError, '');
 }
 
 function updateSourceControls() {
   const hubSearch = sourceKind === 'skillhub' && !isHubReference(sourceInput.value.trim());
   byId('source-version-field').hidden = sourceKind !== 'skillhub' || hubSearch;
-  const arrow = document.createElement('span');
-  arrow.setAttribute('aria-hidden', 'true');
-  arrow.textContent = '→';
-  sourceSubmit.replaceChildren(
-    sourceBusy ? '请稍候…' : hubSearch ? '搜索 SkillHub ' : '预览 Skill ',
-    arrow,
-  );
+  const submitText = sourceSubmit.querySelector('.control-label') || sourceSubmit;
+  submitText.textContent = sourceBusy ? '请稍候…' : hubSearch ? '搜索 SkillHub' : '预览 Skill';
   sourceSubmit.disabled = sourceBusy;
   byId('pick-folder').disabled = sourceBusy;
   byId('search-prev').disabled = sourceBusy || !searchPage || searchPage.page <= 1;
   byId('search-next').disabled = sourceBusy || !searchPage?.hasMore;
-  installSubmit.disabled = sourceBusy || !installForm.querySelector('[name="candidate"]:checked');
+  const selected = installForm.querySelectorAll('[name="candidate"]:checked').length;
+  installSubmit.disabled = sourceBusy || !selected;
+  installSubmit.textContent = installWriting ? '正在安装…' : '确认安装';
+  byId('install-close').disabled = installWriting;
+  byId('install-cancel').disabled = installWriting;
+  byId('install-summary').textContent = selected ? '已选 ' + selected + ' 个 Skill' : '请选择要安装的 Skill';
+  installForm.querySelector('fieldset').disabled = installWriting;
+  for (const control of installForm.querySelectorAll('select')) control.disabled = installWriting;
   for (const button of sourceButtons) button.disabled = sourceBusy;
   for (const button of byId('search-results').querySelectorAll('button')) button.disabled = sourceBusy;
   for (const control of [sourceInput, sourceVersion]) control.readOnly = sourceBusy;
 }
 
-async function withSourceRequest(work) {
+async function withSourceRequest(work, errorTarget = sourceError) {
   if (sourceBusy) return;
   sourceBusy = true;
-  setMessage(sourceError, '');
+  setMessage(errorTarget, '');
   updateSourceControls();
   try {
     await work();
   } catch (error) {
-    setMessage(sourceError, describeError(error));
+    setMessage(errorTarget, describeError(error));
   } finally {
     sourceBusy = false;
     updateSourceControls();
@@ -240,25 +270,29 @@ async function previewSource(source) {
     label.append(checkbox, skillPreviewText(candidate));
     list.append(label);
   }
+  byId('candidate-title').textContent = '发现 ' + data.candidates.length + ' 个可安装 Skill';
   installForm.hidden = false;
+  if (searchPage?.items.length) installForm.scrollIntoView({ block: 'nearest' });
 }
 
 function reflectProject(projectPath, loading) {
   const text = byId('project-name');
   text.textContent = projectPath || (loading ? '正在读取…' : '未绑定项目');
-  text.title = projectPath || (nativeBridge ? '选择本地项目，或继续管理个人 Skill。' : '可从指定本地项目的 Codex 对话重新打开面板。');
-  chooseProject.textContent = projectPath ? '更换项目' : '选择项目';
+  chooseProject.title = projectPath || '选择本地项目，或继续管理个人 Skill。';
+  chooseProject.setAttribute('aria-label', projectPath ? '切换当前项目' : '选择项目');
+  byId('project-action-label').textContent = projectPath ? '更换' : '选择';
   byId('project-scope-option').disabled = !projectPath;
   if (!projectPath) byId('install-scope').value = 'personal';
 }
 
 function openProjectDialog() {
-  if (sourceBusy || statusWrites > 0) {
+  if (sourceBusy || statusWrites.size > 0) {
     notify('请等当前操作完成后再切换项目。', 'error');
     return;
   }
   setMessage(projectError, '');
   projectInput.value = inventory.projectPath || '';
+  byId('project-current').textContent = inventory.projectPath || '未绑定项目';
   byId('clear-project').hidden = !inventory.projectPath;
   projectDialog.showModal();
 }
@@ -282,6 +316,8 @@ async function withProjectRequest(work) {
 async function selectProject(projectPath) {
   const selected = await api('setProject', { projectPath });
   clearInstallPreview();
+  availableUpdates.clear();
+  expandedSkills.clear();
   updateSourceControls();
   inventory = { items: [], projectPath: selected.projectPath, loading: true, error: null };
   reflectProject(selected.projectPath, true);
@@ -306,7 +342,7 @@ async function refreshInventory() {
     reflectProject(inventory.projectPath, false);
   } finally {
     if (request === inventoryRequest) {
-      byId('refresh').disabled = statusWrites > 0;
+      byId('refresh').disabled = statusWrites.size > 0;
       renderInventory();
     }
   }
@@ -317,12 +353,15 @@ function makeSkillRow(item) {
   const place = (selector, value) => {
     row.querySelector(selector).textContent = value;
   };
-  place('.skill-mark', Array.from(item.name || '?').slice(0, 2).join('').toUpperCase());
+  row.dataset.scope = item.scope;
+  row.dataset.state = item.status;
+  row.dataset.readonly = String(!item.writable);
+  row.dataset.skillId = item.id;
   place('.skill-name', item.name);
   place('.skill-description', item.description || '');
   place('.skill-scope', scopeLabels[item.scope] || item.scope);
   place('.skill-version', versionLabel(item.version, item.revision));
-  place('.skill-source', item.source ? sourceSettings[item.source.kind]?.name : '来源未记录');
+  place('.skill-source', sourceName(item.source));
   place('.skill-path', item.path);
   place('.skill-revision', item.revision || '无');
   place('.skill-origin', item.source?.input || '未记录');
@@ -338,17 +377,30 @@ function makeSkillRow(item) {
   const statusField = row.querySelector('.status-field');
   const statusSelect = statusField.querySelector('select');
   const updateButton = row.querySelector('.update-button');
+  const details = row.querySelector('.skill-details');
+  details.open = expandedSkills.has(item.id);
+  details.addEventListener('toggle', () => {
+    if (!row.isConnected) return;
+    if (details.open) expandedSkills.add(item.id);
+    else expandedSkills.delete(item.id);
+  });
+  details.querySelector('.close-details').addEventListener('click', () => {
+    details.open = false;
+    details.querySelector('summary').focus();
+  });
   statusField.dataset.state = item.status;
   statusSelect.value = item.status;
   statusSelect.setAttribute('aria-label', item.name + '的调用方式');
-  statusSelect.disabled = !item.writable;
+  statusSelect.disabled = !item.writable || statusWrites.has(item.id);
   if (!item.writable) statusField.title = item.error || '由系统或插件维护';
   updateButton.hidden = !item.writable;
+  updateButton.disabled = statusWrites.has(item.id);
   updateButton.textContent = item.source ? '检查更新' : '设置来源';
   updateButton.setAttribute('aria-label', item.name + ' · ' + updateButton.textContent);
   statusSelect.addEventListener('change', async () => {
     const selected = statusSelect.value;
-    statusWrites += 1;
+    if (statusWrites.has(item.id)) return;
+    statusWrites.add(item.id);
     byId('refresh').disabled = true;
     statusSelect.disabled = true;
     updateButton.disabled = true;
@@ -356,42 +408,62 @@ function makeSkillRow(item) {
       const { item: saved } = await api('setStatus', { id: item.id, status: selected });
       inventory.items = inventory.items.map((entry) => entry.id === saved.id ? saved : entry);
       item = saved;
-      notify(item.name + '已设为「' + statusLabels[item.status] + '」。');
+      notify('已将 ' + item.name + ' 设为「' + statusLabels[item.status] + '」。已打开的对话可能需要重开后刷新配置。');
     } catch (error) {
       notify(describeError(error), 'error');
     } finally {
       statusSelect.value = item.status;
       statusField.dataset.state = item.status;
+      row.dataset.state = item.status;
       statusSelect.disabled = false;
       updateButton.disabled = false;
-      statusWrites -= 1;
-      byId('refresh').disabled = statusWrites > 0;
+      statusWrites.delete(item.id);
+      byId('refresh').disabled = statusWrites.size > 0;
+      if (!row.isConnected) renderInventory();
     }
   });
   updateButton.addEventListener('click', () => openUpdate(item));
+  row.querySelector('.skill-update-available').addEventListener('click', () => openUpdate(item));
   return row;
+}
+
+function hasUpdate(item) {
+  const checked = availableUpdates.get(item.id);
+  return !!checked && checked.version === item.version && checked.revision === item.revision;
 }
 
 function renderInventory() {
   const query = byId('item-search').value.trim().toLocaleLowerCase();
+  const counts = { all: inventory.items.length, personal: 0, project: 0, provided: 0 };
   const results = inventory.items.filter((item) => {
     const provided = item.scope === 'system' || item.scope === 'plugin';
-    const matchesScope = inventoryFilter === 'all' || inventoryFilter === item.scope || (inventoryFilter === 'provided' && provided);
-    return matchesScope && [item.name, item.description, item.version].some((field) => field?.toString().toLocaleLowerCase().includes(query));
+    const group = provided ? 'provided' : item.scope;
+    counts[group] += 1;
+    return (inventoryFilter === 'all' || inventoryFilter === group)
+      && (!query || [item.name, item.description, item.version, item.revision, item.declaredVersion]
+        .some((field) => field?.toString().toLocaleLowerCase().includes(query)));
   });
+  for (const badge of document.querySelectorAll('[data-scope-count]')) {
+    badge.textContent = counts[badge.dataset.scopeCount];
+  }
   const list = byId('inventory-list');
   list.replaceChildren(...results.map(makeSkillRow));
   list.hidden = !results.length;
   byId('inventory-state').hidden = results.length > 0;
-  byId('count').textContent = inventory.loading
+  const countText = inventory.loading
     ? '正在读取技能列表…'
     : results.length === inventory.items.length
-      ? '共 ' + inventory.items.length + ' 个 Skill'
-      : '显示 ' + results.length + ' / ' + inventory.items.length + ' 个 Skill';
+      ? '共 ' + inventory.items.length + ' 个技能'
+      : '显示 ' + results.length + ' / ' + inventory.items.length + ' 个技能';
+  byId('count').dataset.base = countText;
+  reflectUpdateMarkers();
   if (inventory.error) {
     byId('inventory-state-title').textContent = '无法读取技能列表';
     byId('inventory-state-description').textContent = inventory.error;
     if (results.length) notify(inventory.error, 'error');
+  } else if (inventory.loading) {
+    byId('inventory-state-title').textContent = '正在读取技能列表';
+    byId('inventory-state-description').textContent = '正在检查此电脑上的 Skill。';
   } else if (inventory.items.length) {
     byId('inventory-state-title').textContent = '没有匹配的 Skill';
     byId('inventory-state-description').textContent = '试试不同的关键词或范围。';
@@ -399,6 +471,24 @@ function renderInventory() {
     byId('inventory-state-title').textContent = '还没有安装 Skill';
     byId('inventory-state-description').textContent = '选择一种安装来源开始。';
   }
+}
+
+function reflectUpdateMarkers() {
+  const itemById = new Map(inventory.items.map((item) => [item.id, item]));
+  let updateCount = 0;
+  for (const row of byId('inventory-list').children) {
+    const item = itemById.get(row.dataset.skillId);
+    const hasNewVersion = !!item && hasUpdate(item);
+    const button = row.querySelector('.skill-update-available');
+    button.hidden = !hasNewVersion;
+    if (hasNewVersion) {
+      const { label } = availableUpdates.get(item.id);
+      button.textContent = '可更新到 ' + label;
+      updateCount += 1;
+    }
+  }
+  const count = byId('count');
+  count.textContent = count.dataset.base + (updateCount ? ' · ' + updateCount + ' 个可更新' : '');
 }
 
 function reflectUpdateSource() {
@@ -429,7 +519,7 @@ function openUpdate(item) {
 async function checkUpdate(source) {
   const request = ++updateRequest;
   const item = updateItem;
-  const controls = [...updateForm.querySelectorAll('button, input, select')];
+  const controls = [...updateForm.querySelectorAll('button, input, select'), byId('update-source-submit')];
   byId('update-progress').hidden = false;
   byId('update-review').hidden = true;
   setMessage(updateError, '');
@@ -438,18 +528,30 @@ async function checkUpdate(source) {
     const data = await api('checkUpdate', { id: item.id, ...(source && { source }) });
     if (request !== updateRequest || !updateDialog.open) return;
     updatePreview = data;
+    if (data.changed) {
+      availableUpdates.set(item.id, {
+        version: item.version,
+        revision: item.revision,
+        label: data.candidate?.version || shortRevision(data.candidate?.revision) || '新版',
+      });
+    }
+    else availableUpdates.delete(item.id);
+    reflectUpdateMarkers();
     byId('update-title').textContent = '更新预览';
     byId('update-current').textContent = versionLabel(data.currentVersion, data.currentRevision);
+    byId('update-current-source').textContent = sourceName(item.source);
     const candidate = data.candidate;
     const declared = candidate?.declaredVersion && candidate.declaredVersion !== candidate.version
       ? '（声明 ' + candidate.declaredVersion + '）' : '';
     byId('update-available').textContent = versionLabel(candidate?.version, candidate?.revision) + declared;
+    byId('update-available-source').textContent = sourceName(source || item.source);
+    byId('update-safety').hidden = !(data.changed || data.canApply);
     byId('update-message').textContent = data.changed
-      ? '更新后保留此 Skill 的调用方式。'
+      ? '应用更新后将保留当前的「' + statusLabels[item.status] + '」设置。'
       : data.canApply
         ? '版本内容相同，可以保存此更新来源。'
         : '已安装版本与此来源一致。';
-    updateConfirm.textContent = data.changed ? '应用更新' : '保存来源';
+    updateConfirm.textContent = data.changed ? '确认应用更新' : '保存来源';
     updateConfirm.hidden = !data.token || !(data.changed || data.canApply);
     updateForm.hidden = true;
     byId('update-review').hidden = false;
@@ -468,6 +570,14 @@ for (const button of sourceButtons) {
     if (button.dataset.source !== sourceKind) changeSource(button.dataset.source);
   });
 }
+byId('open-install').addEventListener('click', () => installDialog.showModal());
+for (const id of ['install-close', 'install-cancel']) {
+  byId(id).addEventListener('click', () => {
+    if (!installWriting) installDialog.close();
+  });
+}
+keepDialogOpen(installDialog, () => installWriting);
+byId('dismiss-notification').addEventListener('click', () => notify(''));
 sourceInput.addEventListener('input', () => {
   clearInstallPreview();
   updateSourceControls();
@@ -503,13 +613,18 @@ installForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const form = new FormData(installForm);
   const keys = form.getAll('candidate');
-  if (!installPreview || !keys.length) return;
+  if (sourceBusy || !installPreview || !keys.length) return;
+  installWriting = true;
   withSourceRequest(async () => {
     const data = await api('install', { token: installPreview.token, keys, scope: form.get('scope'), status: form.get('status') });
     notify('已安装 ' + (data.items?.length ?? keys.length) + ' 个 Skill。已打开的对话可能需要重开后才能识别。');
     clearInstallPreview();
     clearSearch();
+    installDialog.close();
     await refreshInventory();
+  }, installError).finally(() => {
+    installWriting = false;
+    updateSourceControls();
   });
 });
 
@@ -525,28 +640,24 @@ byId('refresh').addEventListener('click', () => {
   notify('');
   refreshInventory();
 });
-if (nativeBridge) {
-  chooseProject.hidden = false;
-  chooseProject.addEventListener('click', openProjectDialog);
-  byId('browse-project').addEventListener('click', () => withProjectRequest(async () => {
-    const { path } = await api('pickFolder', { purpose: 'project' });
-    if (path) projectInput.value = path;
-  }));
-  byId('clear-project').addEventListener('click', () => withProjectRequest(() => selectProject(null)));
-  projectForm.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const value = projectInput.value.trim();
-    if (!value) {
-      setMessage(projectError, '请输入本地项目文件夹的绝对路径。');
-      projectInput.focus();
-      return;
-    }
-    withProjectRequest(() => selectProject(value));
-  });
-  projectDialog.addEventListener('cancel', (event) => {
-    if (projectBusy) event.preventDefault();
-  });
-}
+chooseProject.hidden = false;
+chooseProject.addEventListener('click', openProjectDialog);
+byId('browse-project').addEventListener('click', () => withProjectRequest(async () => {
+  const { path } = await api('pickFolder', { purpose: 'project' });
+  if (path) projectInput.value = path;
+}));
+byId('clear-project').addEventListener('click', () => withProjectRequest(() => selectProject(null)));
+projectForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const value = projectInput.value.trim();
+  if (!value) {
+    setMessage(projectError, '请输入本地项目文件夹的绝对路径。');
+    projectInput.focus();
+    return;
+  }
+  withProjectRequest(() => selectProject(value));
+});
+keepDialogOpen(projectDialog, () => projectBusy);
 
 byId('update-source-kind').addEventListener('change', () => {
   byId('update-source-input').value = '';
@@ -566,10 +677,9 @@ byId('update-done').addEventListener('click', () => updateDialog.close());
 updateDialog.addEventListener('close', () => {
   updateRequest += 1;
   for (const control of updateForm.querySelectorAll('button, input, select')) control.disabled = false;
+  byId('update-source-submit').disabled = false;
 });
-updateDialog.addEventListener('cancel', (event) => {
-  if (updateWriting) event.preventDefault();
-});
+keepDialogOpen(updateDialog, () => updateWriting);
 updateConfirm.addEventListener('click', async () => {
   const id = updateItem.id;
   const token = updatePreview.token;
@@ -581,6 +691,7 @@ updateConfirm.addEventListener('click', async () => {
   setMessage(updateError, '');
   try {
     const { item } = await api('update', { id, token });
+    availableUpdates.delete(id);
     const action = updatePreview?.changed ? '已更新 ' : '已保存来源 · ';
     updateDialog.close();
     notify(action + item.name + '（' + versionLabel(item.version, item.revision) + '）。');

@@ -15,7 +15,9 @@ function createFixture(t) {
       messages.push({ ...JSON.parse(JSON.stringify(message)), targetOrigin });
     },
   };
+  const dataset = {};
   const window = {
+    document: { documentElement: { dataset } },
     parent: host,
     addEventListener(name, callback) {
       assert.equal(name, 'message');
@@ -44,13 +46,13 @@ function createFixture(t) {
     }
   }
 
-  return { bridge: window.skillManagerNative, messages, fromHost, origin };
+  return { bridge: window.skillManagerNative, messages, fromHost, origin, dataset };
 }
 
 const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
 
 test('侧栏面板等宿主握手和会话后才调用 UI 专用工具', async (t) => {
-  const { bridge, messages, fromHost, origin } = createFixture(t);
+  const { bridge, messages, fromHost, origin, dataset } = createFixture(t);
   const listed = bridge.call('list', {});
   assert.equal(messages.length, 1);
   assert.equal(messages[0].method, 'ui/initialize');
@@ -60,10 +62,17 @@ test('侧栏面板等宿主握手和会话后才调用 UI 专用工具', async (
   await flushMicrotasks();
   assert.equal(messages.length, 1);
 
-  fromHost({ id: 1, result: {} });
+  fromHost({ id: 1, result: { hostContext: { theme: 'dark' } } });
   await flushMicrotasks();
   assert.equal(messages[1].method, 'ui/notifications/initialized');
   assert.equal(messages[1].targetOrigin, origin);
+  assert.equal(dataset.theme, 'dark');
+  fromHost({ method: 'ui/notifications/host-context-changed', params: { theme: 'light' } });
+  assert.equal(dataset.theme, 'light');
+  fromHost({ method: 'ui/notifications/host-context-changed', params: { theme: 'dark' } }, {
+    origin: 'https://different.example',
+  });
+  assert.equal(dataset.theme, 'light');
 
   fromHost({ method: 'ui/notifications/tool-result', params: { _meta: { skillManagerSession: 'wrong-origin' } } }, {
     origin: 'https://different.example',

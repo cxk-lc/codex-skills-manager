@@ -41,6 +41,12 @@
     }
   }
 
+  function applyHostTheme(context) {
+    if (context?.theme === 'light' || context?.theme === 'dark') {
+      window.document.documentElement.dataset.theme = context.theme;
+    }
+  }
+
   function getSession() {
     if (session) return Promise.resolve(session);
     if (sessionError) return Promise.reject(sessionError);
@@ -77,6 +83,7 @@
       return;
     }
     if (message.method === 'ui/notifications/tool-result') updateSession(message.params);
+    if (message.method === 'ui/notifications/host-context-changed') applyHostTheme(message.params);
     if (message.method === 'ui/notifications/tool-cancelled') {
       sessionError = new Error('已取消打开技能管理器。');
       waitingForSession?.reject(sessionError);
@@ -97,10 +104,13 @@
   function initialize() {
     if (!hasInitialized) {
       hasInitialized = request('ui/initialize', {
-        appInfo: { name: 'skills-manager', version: '0.2.0' },
+        appInfo: { name: 'skills-manager', version: '0.3.0' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
-      }, 20000).then(() => send({ method: 'ui/notifications/initialized' })).catch((error) => {
+      }, 20000).then((result) => {
+        applyHostTheme(result?.hostContext);
+        send({ method: 'ui/notifications/initialized' });
+      }).catch((error) => {
         hasInitialized = false;
         throw error;
       });

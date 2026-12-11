@@ -168,7 +168,10 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
   const { contents: [widget] } = await call('resources/read', { uri });
   assert.equal(widget.mimeType, 'text/html;profile=mcp-app');
   assert.match(widget.text, /ui\/initialize/);
-  assert.match(widget.text, /已安装/);
+  assert.match(widget.text, /id="open-install"[\s\S]+id="inventory-title">已安装技能/);
+  assert.match(widget.text, /<dialog id="install-dialog"[\s\S]+form="install-form"[^>]+id="install-submit"/);
+  assert.match(widget.text, /<dialog id="project-dialog"[\s\S]+<dialog id="update-dialog"/);
+  assert.match(widget.text, /:root\[data-theme="dark"\]\s*\{\s*color-scheme: dark/);
   assert.match(widget.text, /<style>[\s\S]+<\/style>/);
   assert.match(widget.text, /<script type="module">[\s\S]+<\/script>/);
   assert.doesNotMatch(widget.text, /(?:href="style\.css"|src="app\.js")/);

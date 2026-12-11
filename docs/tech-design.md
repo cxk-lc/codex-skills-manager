@@ -13,3 +13,9 @@
 - 调用策略写入 agents/openai.yaml 的 policy.allow_implicit_invocation。禁用写入 CODEX_HOME/config.toml 的 skills.config 路径条目。尽量保留无关 YAML、TOML 字段和注释。
 - 回环界面使用随机会话凭证、来源校验和隔离的项目上下文。预览内容来自只读探测，安装写入固定 Skill 目录。解包拒绝逃逸路径和符号链接，复制和归档内容不执行。
 - 本地注册使用 repo-local marketplace。自测使用隔离的 CODEX_HOME 和测试项目，避免测试安装影响个人 Skill。
+
+## 界面实现
+
+- 保留原生 HTML、CSS、JavaScript 和现有 MCP、回环两条通信路径，共用一套界面资源。用 HTML dialog 实现安装抽屉和弹窗，保留键盘焦点管理。
+- 浅色和深色共用颜色变量。独立浏览器由 prefers-color-scheme 匹配系统偏好。嵌入视图优先读取 MCP Apps 宿主主题和变更通知，未提供主题时使用系统偏好。
+- 列表、范围计数和预览均使用真实响应。已检查出更新的 Skill 才显示可更新标记。
