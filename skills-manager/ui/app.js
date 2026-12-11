@@ -6,6 +6,7 @@ const viewButtons = [...document.querySelectorAll('[data-view-option]')];
 const inventoryList = byId('inventory-list');
 const detailsDialog = byId('skill-details-dialog');
 const layoutPreference = 'codex-skills-manager.layout';
+const nativeOverlayExit = CSS.supports('overlay', 'auto') && CSS.supports('transition-behavior', 'allow-discrete');
 const sourceForm = byId('source-form');
 const sourceInput = byId('source-input');
 const sourceVersion = byId('source-version');
@@ -115,6 +116,26 @@ function sourceName(source) {
   return sourceSettings[source?.kind]?.name || '来源未记录';
 }
 
+function closeOverlay(dialog) {
+  if (!dialog.open || dialog.hasAttribute('data-closing')) return;
+  if (nativeOverlayExit || !matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+    dialog.close();
+    return;
+  }
+
+  dialog.dataset.closing = '';
+  const finish = () => {
+    dialog.close();
+    delete dialog.dataset.closing;
+  };
+  const transitions = dialog.getAnimations?.() ?? [];
+  if (transitions.length) {
+    Promise.allSettled(transitions.map((transition) => transition.finished)).then(finish);
+  } else {
+    finish();
+  }
+}
+
 function keepDialogOpen(dialog, isBusy = () => false) {
   let pressedBackdrop = false;
   function isBackdrop(event) {
@@ -123,11 +144,26 @@ function keepDialogOpen(dialog, isBusy = () => false) {
     return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
   }
   dialog.addEventListener('cancel', (event) => {
-    if (isBusy()) event.preventDefault();
+    if (isBusy()) {
+      event.preventDefault();
+    } else if (!nativeOverlayExit) {
+      event.preventDefault();
+      closeOverlay(dialog);
+    }
   });
+  if (!nativeOverlayExit) {
+    dialog.addEventListener('keydown', (event) => {
+      if (dialog.hasAttribute('data-closing')) event.preventDefault();
+    });
+    dialog.addEventListener('submit', (event) => {
+      if (event.target.method !== 'dialog') return;
+      event.preventDefault();
+      if (!isBusy()) closeOverlay(dialog);
+    });
+  }
   dialog.addEventListener('pointerdown', (event) => { pressedBackdrop = isBackdrop(event); });
   dialog.addEventListener('click', (event) => {
-    if (pressedBackdrop && isBackdrop(event) && !isBusy()) dialog.close();
+    if (pressedBackdrop && isBackdrop(event) && !isBusy()) closeOverlay(dialog);
     pressedBackdrop = false;
   });
 }
@@ -326,7 +362,7 @@ async function selectProject(projectPath) {
   reflectProject(selected.projectPath, true);
   renderInventory();
   notify('');
-  projectDialog.close();
+  closeOverlay(projectDialog);
   await refreshInventory();
 }
 
@@ -601,7 +637,7 @@ for (const button of sourceButtons) {
 byId('open-install').addEventListener('click', () => installDialog.showModal());
 for (const id of ['install-close', 'install-cancel']) {
   byId(id).addEventListener('click', () => {
-    if (!installWriting) installDialog.close();
+    if (!installWriting) closeOverlay(installDialog);
   });
 }
 keepDialogOpen(installDialog, () => installWriting);
@@ -648,7 +684,7 @@ installForm.addEventListener('submit', (event) => {
     notify('已安装 ' + (data.items?.length ?? keys.length) + ' 个 Skill。已打开的对话可能需要重开后才能识别。');
     clearInstallPreview();
     clearSearch();
-    installDialog.close();
+    closeOverlay(installDialog);
     await refreshInventory();
   }, installError).finally(() => {
     installWriting = false;
@@ -718,7 +754,7 @@ updateForm.addEventListener('submit', (event) => {
   }
   checkUpdate(source);
 });
-byId('update-done').addEventListener('click', () => updateDialog.close());
+byId('update-done').addEventListener('click', () => closeOverlay(updateDialog));
 updateDialog.addEventListener('close', () => {
   updateRequest += 1;
   for (const control of updateForm.querySelectorAll('button, input, select')) control.disabled = false;
@@ -738,7 +774,7 @@ updateConfirm.addEventListener('click', async () => {
     const { item } = await api('update', { id, token });
     availableUpdates.delete(id);
     const action = updatePreview?.changed ? '已更新 ' : '已保存来源 · ';
-    updateDialog.close();
+    closeOverlay(updateDialog);
     notify(action + item.name + '（' + versionLabel(item.version, item.revision) + '）。');
     await refreshInventory();
   } catch (error) {

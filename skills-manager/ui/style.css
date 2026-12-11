@@ -581,6 +581,37 @@ button, input, select, summary { -webkit-tap-highlight-color: transparent; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .install-drawer[open] { animation: slide-skill-drawer .2s cubic-bezier(.2, .75, .35, 1) both; }
-  @keyframes slide-skill-drawer { from { transform: translateX(100%); } to { transform: translateX(0); } }
+  .overlay {
+    --closed-transform: translateY(8px) scale(.985);
+    opacity: 0;
+    transform: var(--closed-transform);
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: 180ms;
+    transition-timing-function: cubic-bezier(.22, .7, .24, 1);
+    transition-behavior: allow-discrete;
+  }
+
+  .overlay::backdrop {
+    opacity: 0;
+    transition-property: opacity, display, overlay;
+    transition-duration: 180ms;
+    transition-behavior: allow-discrete;
+  }
+
+  .install-drawer { --closed-transform: translateX(100%); }
+  .install-drawer, .install-drawer::backdrop { transition-duration: 230ms; }
+
+  .overlay[open]:where(:not([data-closing])) { opacity: 1; transform: none; }
+  .overlay[open]:where(:not([data-closing]))::backdrop { opacity: 1; }
+  .overlay:is(:not([open]), [data-closing]),
+  .overlay:is(:not([open]), [data-closing])::backdrop { pointer-events: none; }
+  .overlay:not([open]) { interactivity: inert; }
+
+  @starting-style {
+    .overlay[open]:where(:not([data-closing])) {
+      opacity: 0;
+      transform: var(--closed-transform);
+    }
+    .overlay[open]:where(:not([data-closing]))::backdrop { opacity: 0; }
+  }
 }
