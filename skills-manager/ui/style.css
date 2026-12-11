@@ -345,17 +345,23 @@ button, input, select, summary { -webkit-tap-highlight-color: transparent; }
 
 .overlay {
   --overlay-gutter: 22px;
+  position: fixed;
+  flex-direction: column;
   background: var(--surface);
   color: var(--ink);
   overflow: hidden;
   padding: 0;
 }
 
-.overlay[open] { display: flex; flex-direction: column; }
+.overlay[open] { display: flex; }
 .overlay::backdrop { background: var(--backdrop); }
 
 .overlay-modal {
+  inset: 0;
+  margin: auto;
   width: min(506px, calc(100% - 32px));
+  max-width: none;
+  height: fit-content;
   max-height: calc(100dvh - 40px);
   border: 1px solid var(--controlBorder);
   border-radius: 14px;
@@ -582,36 +588,32 @@ button, input, select, summary { -webkit-tap-highlight-color: transparent; }
 
 @media (prefers-reduced-motion: no-preference) {
   .overlay {
-    --closed-transform: translateY(8px) scale(.985);
     opacity: 0;
-    transform: var(--closed-transform);
-    transition-property: opacity, transform, display, overlay;
+    transition-property: opacity;
     transition-duration: 180ms;
     transition-timing-function: cubic-bezier(.22, .7, .24, 1);
-    transition-behavior: allow-discrete;
   }
 
   .overlay::backdrop {
     opacity: 0;
-    transition-property: opacity, display, overlay;
+    transition-property: opacity;
     transition-duration: 180ms;
-    transition-behavior: allow-discrete;
   }
 
-  .install-drawer { --closed-transform: translateX(100%); }
+  .install-drawer {
+    transform: translateX(100%);
+    transition-property: opacity, transform;
+  }
   .install-drawer, .install-drawer::backdrop { transition-duration: 230ms; }
 
-  .overlay[open]:where(:not([data-closing])) { opacity: 1; transform: none; }
+  .overlay[open]:where(:not([data-closing])) { opacity: 1; }
+  .install-drawer[open]:where(:not([data-closing])) { transform: none; }
   .overlay[open]:where(:not([data-closing]))::backdrop { opacity: 1; }
-  .overlay:is(:not([open]), [data-closing]),
-  .overlay:is(:not([open]), [data-closing])::backdrop { pointer-events: none; }
-  .overlay:not([open]) { interactivity: inert; }
+  .overlay[data-closing], .overlay[data-closing]::backdrop { pointer-events: none; }
 
   @starting-style {
-    .overlay[open]:where(:not([data-closing])) {
-      opacity: 0;
-      transform: var(--closed-transform);
-    }
+    .overlay[open]:where(:not([data-closing])) { opacity: 0; }
+    .install-drawer[open]:where(:not([data-closing])) { transform: translateX(100%); }
     .overlay[open]:where(:not([data-closing]))::backdrop { opacity: 0; }
   }
 }

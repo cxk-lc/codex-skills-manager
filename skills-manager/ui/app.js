@@ -6,7 +6,6 @@ const viewButtons = [...document.querySelectorAll('[data-view-option]')];
 const inventoryList = byId('inventory-list');
 const detailsDialog = byId('skill-details-dialog');
 const layoutPreference = 'codex-skills-manager.layout';
-const nativeOverlayExit = CSS.supports('overlay', 'auto') && CSS.supports('transition-behavior', 'allow-discrete');
 const sourceForm = byId('source-form');
 const sourceInput = byId('source-input');
 const sourceVersion = byId('source-version');
@@ -118,17 +117,18 @@ function sourceName(source) {
 
 function closeOverlay(dialog) {
   if (!dialog.open || dialog.hasAttribute('data-closing')) return;
-  if (nativeOverlayExit || !matchMedia('(prefers-reduced-motion: no-preference)').matches) {
+  if (!matchMedia('(prefers-reduced-motion: no-preference)').matches) {
     dialog.close();
     return;
   }
 
+  // Keep native modality until the panel and its backdrop have faded out.
   dialog.dataset.closing = '';
   const finish = () => {
     dialog.close();
     delete dialog.dataset.closing;
   };
-  const transitions = dialog.getAnimations?.() ?? [];
+  const transitions = dialog.getAnimations?.({ subtree: true }) ?? [];
   if (transitions.length) {
     Promise.allSettled(transitions.map((transition) => transition.finished)).then(finish);
   } else {
@@ -144,23 +144,17 @@ function keepDialogOpen(dialog, isBusy = () => false) {
     return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
   }
   dialog.addEventListener('cancel', (event) => {
-    if (isBusy()) {
-      event.preventDefault();
-    } else if (!nativeOverlayExit) {
-      event.preventDefault();
-      closeOverlay(dialog);
-    }
+    event.preventDefault();
+    if (!isBusy()) closeOverlay(dialog);
   });
-  if (!nativeOverlayExit) {
-    dialog.addEventListener('keydown', (event) => {
-      if (dialog.hasAttribute('data-closing')) event.preventDefault();
-    });
-    dialog.addEventListener('submit', (event) => {
-      if (event.target.method !== 'dialog') return;
-      event.preventDefault();
-      if (!isBusy()) closeOverlay(dialog);
-    });
-  }
+  dialog.addEventListener('keydown', (event) => {
+    if (dialog.hasAttribute('data-closing')) event.preventDefault();
+  });
+  dialog.addEventListener('submit', (event) => {
+    if (event.target.method !== 'dialog') return;
+    event.preventDefault();
+    if (!isBusy()) closeOverlay(dialog);
+  });
   dialog.addEventListener('pointerdown', (event) => { pressedBackdrop = isBackdrop(event); });
   dialog.addEventListener('click', (event) => {
     if (pressedBackdrop && isBackdrop(event) && !isBusy()) closeOverlay(dialog);
@@ -583,6 +577,7 @@ function openUpdate(item) {
 async function checkUpdate(source) {
   const request = ++updateRequest;
   const item = updateItem;
+  const isCurrent = () => request === updateRequest && updateDialog.open && !updateDialog.hasAttribute('data-closing');
   const controls = [...updateForm.querySelectorAll('button, input, select'), byId('update-source-submit')];
   byId('update-progress').hidden = false;
   byId('update-review').hidden = true;
@@ -590,7 +585,7 @@ async function checkUpdate(source) {
   for (const control of controls) control.disabled = true;
   try {
     const data = await api('checkUpdate', { id: item.id, ...(source && { source }) });
-    if (request !== updateRequest || !updateDialog.open) return;
+    if (!isCurrent()) return;
     updatePreview = data;
     if (data.changed) {
       availableUpdates.set(item.id, {
@@ -620,9 +615,9 @@ async function checkUpdate(source) {
     updateForm.hidden = true;
     byId('update-review').hidden = false;
   } catch (error) {
-    if (request === updateRequest && updateDialog.open) setMessage(updateError, describeError(error));
+    if (isCurrent()) setMessage(updateError, describeError(error));
   } finally {
-    if (request === updateRequest) {
+    if (isCurrent()) {
       byId('update-progress').hidden = true;
       for (const control of controls) control.disabled = false;
     }

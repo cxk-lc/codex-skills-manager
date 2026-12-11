@@ -175,7 +175,13 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
   assert.match(widget.text, /<ul id="inventory-list"[^>]+data-layout="list"/);
   assert.match(widget.text, /<dialog id="skill-details-dialog"[\s\S]+id="skill-detail-description"/);
   assert.match(widget.text, /<article class="skill-card">/);
-  assert.match(widget.text, /transition-property:\s*opacity,\s*transform,\s*display,\s*overlay/);
+  const overlayLayout = widget.text.match(/\.overlay\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(overlayLayout, /\bposition:\s*fixed/);
+  assert.match(overlayLayout, /\bflex-direction:\s*column/);
+  const overlayMotion = widget.text.match(/@media \(prefers-reduced-motion: no-preference\)\s*\{\s*\.overlay\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(overlayMotion, /transition-property:\s*opacity;/);
+  assert.match(widget.text, /\.install-drawer\s*\{\s*transform:\s*translateX\(100%\);/);
+  assert.match(widget.text, /\.overlay\[data-closing\],\s*\.overlay\[data-closing\]::backdrop/);
   assert.match(widget.text, /@starting-style\s*\{[\s\S]*?\.overlay\[open\]/);
   assert.match(widget.text, /@media \(prefers-reduced-motion: no-preference\)/);
   assert.match(widget.text, /:root\[data-theme="dark"\]\s*\{\s*color-scheme: dark/);

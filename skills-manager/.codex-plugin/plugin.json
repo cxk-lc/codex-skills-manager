@@ -1,6 +1,6 @@
 {
   "name": "skills-manager",
-  "version": "0.4.2",
+  "version": "0.4.4",
   "description": "在 Windows 本机的可视化面板中安装、更新和配置 Codex Skill。",
   "author": {
     "name": "CreateInstaller"

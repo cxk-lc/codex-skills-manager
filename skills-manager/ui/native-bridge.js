@@ -104,7 +104,7 @@
   function initialize() {
     if (!hasInitialized) {
       hasInitialized = request('ui/initialize', {
-        appInfo: { name: 'skills-manager', version: '0.4.2' },
+        appInfo: { name: 'skills-manager', version: '0.4.4' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       }, 20000).then((result) => {
