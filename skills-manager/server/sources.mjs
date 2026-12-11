@@ -18,6 +18,10 @@ const maxSkillMd = 1024 * 1024;
 const hubOrigin = 'https://api.skillhub.cn';
 const hubHosts = new Set(['skillhub.cn', 'www.skillhub.cn', 'api.skillhub.cn', 'skillhub.cloud.tencent.com']);
 const hubPart = /^[a-z0-9][a-z0-9_.-]{0,127}$/i;
+const githubHosts = new Set(['github.com', 'www.github.com']);
+const githubOwner = /^[a-z0-9-]{1,39}$/i;
+const githubRepo = /^[a-z0-9_.-]{1,100}$/i;
+const githubShorthand = /^(?<owner>[a-z0-9-]{1,39})\/(?<repo>[a-z0-9_.-]{1,100})\/?$/i;
 const vcsNames = new Set(['.git', '.hg', '.svn']);
 
 function ensurePortableName(name) {
@@ -71,8 +75,10 @@ async function fetchBytes(input, { site, limit, accept, allowHost, headers = {} 
     }
     if (!response.ok || !response.body) {
       await response.body?.cancel();
+      const rateLimited = response.status === 429 || (response.status === 403
+        && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')));
       throw new Error(site + ' 请求失败（HTTP ' + response.status + '）。'
-        + (response.status === 429 ? ' 请求频率过高，请稍后重试。' : ''));
+        + (rateLimited ? ' 请求频率达到上限，请稍后重试。' : ''));
     }
     if (Number(response.headers.get('content-length')) > limit) {
       await response.body.cancel();
@@ -88,6 +94,52 @@ async function fetchBytes(input, { site, limit, accept, allowHost, headers = {} 
     return Buffer.concat(chunks, length);
   }
   throw new Error(site + ' 下载重定向次数过多。');
+}
+
+export async function searchGitHub(query, page = 1) {
+  const pageSize = 20;
+  const maxPages = 1000 / pageSize;
+  if (typeof query !== 'string' || !query.trim() || query.length > 200
+      || !Number.isInteger(page) || page < 1 || page > maxPages) {
+    throw new Error('GitHub 搜索参数无效。请输入仓库名称。');
+  }
+  const terms = query.trim().split(/\s+/u);
+  if (terms.some(term => !/^[\p{L}\p{M}\p{N}_.-]+$/u.test(term))) {
+    throw new Error('GitHub 搜索接受仓库名称关键词。仓库链接或 owner/repo 可直接预览。');
+  }
+  const keyword = terms.map(term => /^-|^(?:AND|OR|NOT)$/i.test(term) ? '"' + term + '"' : term).join(' ');
+  const url = new URL('https://api.github.com/search/repositories');
+  url.searchParams.set('q', keyword + ' in:name is:public');
+  url.searchParams.set('per_page', pageSize);
+  url.searchParams.set('page', page);
+  const bytes = await fetchBytes(url, {
+    site: 'GitHub 仓库搜索',
+    limit: 4 * 1024 * 1024,
+    accept: 'application/vnd.github+json',
+    headers: { 'User-Agent': 'Codex-Skill-Manager', 'X-GitHub-Api-Version': '2022-11-28' },
+    allowHost: host => host === 'api.github.com',
+  });
+  let result;
+  try {
+    result = JSON.parse(bytes.toString('utf8'));
+  } catch (error) {
+    throw new Error('GitHub 仓库搜索返回了无法读取的响应。', { cause: error });
+  }
+  if (!Array.isArray(result?.items) || !Number.isInteger(result.total_count) || result.total_count < 0) {
+    throw new Error('GitHub 仓库搜索返回了无法读取的结果。');
+  }
+  const items = result.items.flatMap(item => {
+    const location = typeof item?.full_name === 'string' ? githubShorthand.exec(item.full_name) : null;
+    const { owner, repo } = location?.groups ?? {};
+    if (item?.private !== false || (item.visibility && item.visibility !== 'public') || !validGitHubRepository(owner, repo)) return [];
+    return [{
+      name: owner + '/' + repo,
+      input: 'https://github.com/' + owner + '/' + repo,
+      description: typeof item.description === 'string' ? item.description : '',
+      publisher: owner,
+    }];
+  });
+  return { items, page, hasMore: page < maxPages && result.total_count > page * pageSize };
 }
 
 function hubUrl(relative, params = {}) {
@@ -189,13 +241,17 @@ async function fetchHub(input, requestedVersion) {
   return { zip, input: canonical.input, version, revision: canonical.input + '@' + version };
 }
 
+function validGitHubRepository(owner, repo) {
+  return githubOwner.test(owner ?? '') && githubRepo.test(repo ?? '') && repo !== '.' && repo !== '..';
+}
+
 function githubLocation(input) {
-  const url = publicUrl(input, new Set(['github.com', 'www.github.com']));
+  const shorthand = githubShorthand.exec(input);
+  const url = publicUrl(shorthand ? 'https://github.com/' + input : input, githubHosts);
   const [owner, repoWithSuffix, view, ...location] = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
   const repo = repoWithSuffix?.replace(/\.git$/i, '');
-  if (!/^[a-z0-9-]{1,39}$/i.test(owner ?? '') || !/^[a-z0-9_.-]{1,100}$/i.test(repo ?? '')
-      || repo === '.' || repo === '..' || (view && (!['tree', 'blob'].includes(view) || !location.length))) {
-    throw new Error('请输入 GitHub 仓库、目录或 SKILL.md 的 HTTPS 链接。');
+  if (!validGitHubRepository(owner, repo) || (view && (!['tree', 'blob'].includes(view) || !location.length))) {
+    throw new Error('请输入 owner/repo，或 GitHub 仓库、目录或 SKILL.md 的 HTTPS 链接。');
   }
   location.forEach(component => splitPath(component));
   if (view === 'blob' && location.at(-1) !== 'SKILL.md') {

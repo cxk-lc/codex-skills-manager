@@ -107,25 +107,26 @@
         <button type="button" data-source="skillhub" aria-pressed="false">SkillHub</button>
         <button type="button" data-source="local" aria-pressed="false">本地文件夹</button>
       </div>
-      <form id="source-form" class="overlay-form">
+      <form id="source-form" class="overlay-form" aria-labelledby="source-label">
         <div class="overlay-field">
-          <label id="source-label" for="source-input">GitHub 仓库、目录或 SKILL.md 链接</label>
+          <label id="source-label" for="source-input">GitHub 仓库名、owner/repo 或链接</label>
           <div class="input-with-action">
-            <input id="source-input" name="source" autocomplete="off" spellcheck="false" required autofocus aria-describedby="source-hint" placeholder="https://github.com/用户/仓库">
+            <input id="source-input" name="source" autocomplete="off" autocapitalize="none" spellcheck="false" required autofocus aria-describedby="source-hint" placeholder="例如 skillhub 或 Tencent/skillhub">
             <button type="button" id="pick-folder" class="quiet-button" hidden>浏览文件夹</button>
           </div>
-          <p class="hint" id="source-hint">支持公开仓库和固定提交链接。仓库包含多个 Skill 时可勾选要安装的条目。</p>
+          <p class="hint" id="source-hint">输入名称搜索公开仓库。也可以直接预览完整仓库名、目录或 SKILL.md 链接。</p>
         </div>
         <div id="source-version-field" class="overlay-field inline-field" hidden>
           <label for="source-version">指定版本 <span class="optional">可选</span></label>
           <input id="source-version" name="version" autocomplete="off" placeholder="留空则使用最新版本">
         </div>
-        <button type="submit" class="quiet-button source-submit" id="source-submit">预览 Skill</button>
+        <button type="submit" class="quiet-button source-submit" id="source-submit">搜索 GitHub</button>
       </form>
       <div id="source-error" class="inline-error" role="alert" hidden></div>
+      <span id="search-status" class="sr-only" role="status"></span>
 
       <section id="search-section" class="overlay-section" aria-labelledby="search-title" hidden>
-        <h3 id="search-title">SkillHub 搜索结果</h3>
+        <h3 id="search-title">搜索结果</h3>
         <ul id="search-results" class="search-results"></ul>
         <div id="search-pages" class="pagination" hidden>
           <button type="button" id="search-prev" class="quiet-button">上一页</button>

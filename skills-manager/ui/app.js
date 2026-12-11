@@ -28,9 +28,9 @@ const chooseProject = byId('choose-project');
 
 const sourceSettings = {
   github: {
-    label: 'GitHub 仓库、目录或 SKILL.md 链接',
-    placeholder: 'https://github.com/用户/仓库',
-    hint: '支持公开仓库分支或固定提交链接，多 Skill 仓库可勾选安装。',
+    label: 'GitHub 仓库名、owner/repo 或链接',
+    placeholder: '例如 skillhub 或 Tencent/skillhub',
+    hint: '输入名称搜索公开仓库。也可以直接预览完整仓库名、目录或 SKILL.md 链接。',
     name: 'GitHub',
   },
   skillhub: {
@@ -166,6 +166,11 @@ function isHubReference(value) {
   return /^https?:\/\//i.test(value) || /^@[^/\s]+\/[^/\s]+$/.test(value);
 }
 
+function isSourceSearch(kind, input) {
+  if (kind === 'github') return !/[/:\\]/.test(input);
+  return kind === 'skillhub' && !isHubReference(input);
+}
+
 function getSource(kind, input, version) {
   const source = { kind, input: input.trim() };
   if (kind === 'skillhub' && version.trim()) source.version = version.trim();
@@ -180,10 +185,10 @@ function clearInstallPreview() {
 }
 
 function updateSourceControls() {
-  const hubSearch = sourceKind === 'skillhub' && !isHubReference(sourceInput.value.trim());
-  byId('source-version-field').hidden = sourceKind !== 'skillhub' || hubSearch;
+  const isSearch = isSourceSearch(sourceKind, sourceInput.value.trim());
+  byId('source-version-field').hidden = sourceKind !== 'skillhub' || isSearch;
   const submitText = sourceSubmit.querySelector('.control-label') || sourceSubmit;
-  submitText.textContent = sourceBusy ? '请稍候…' : hubSearch ? '搜索 SkillHub' : '预览 Skill';
+  submitText.textContent = sourceBusy ? '请稍候…' : isSearch ? '搜索 ' + sourceSettings[sourceKind].name : '预览 Skill';
   sourceSubmit.disabled = sourceBusy;
   byId('pick-folder').disabled = sourceBusy;
   byId('search-prev').disabled = sourceBusy || !searchPage || searchPage.page <= 1;
@@ -238,56 +243,70 @@ function clearSearch() {
   searchPage = undefined;
   byId('search-section').hidden = true;
   byId('search-results').replaceChildren();
+  byId('search-status').textContent = '';
 }
 
-function skillPreviewText(skill, prefix = '') {
+function entryText(title, summary) {
   const text = document.createElement('span');
   const name = document.createElement('strong');
-  const details = document.createElement('small');
-  name.textContent = skill.name;
-  const declared = skill.declaredVersion && skill.declaredVersion !== skill.version
-    ? '声明 ' + skill.declaredVersion : '';
-  details.textContent = [prefix, versionLabel(skill.version, skill.revision), declared, skill.description].filter(Boolean).join(' · ');
-  text.append(name, details);
+  name.textContent = title;
+  text.append(name);
+  if (summary) {
+    const details = document.createElement('small');
+    details.textContent = summary;
+    text.append(details);
+  }
   return text;
 }
 
+function skillPreviewText(skill, prefix = '') {
+  const declared = skill.declaredVersion && skill.declaredVersion !== skill.version
+    ? '声明 ' + skill.declaredVersion : '';
+  return entryText(skill.name, [prefix, versionLabel(skill.version, skill.revision), declared, skill.description].filter(Boolean).join(' · '));
+}
+
 function renderSearch() {
+  const { kind, items, page, hasMore } = searchPage;
+  const github = kind === 'github';
+  const title = github ? 'GitHub 仓库搜索结果' : 'SkillHub 搜索结果';
   const resultsList = byId('search-results');
   resultsList.replaceChildren();
+  byId('search-title').textContent = title;
+  byId('search-status').textContent = title + '，第 ' + page + ' 页，' + items.length + ' 条';
   byId('search-section').hidden = false;
-  byId('search-pages').hidden = searchPage.page === 1 && !searchPage.hasMore;
-  byId('search-page').textContent = '第 ' + searchPage.page + ' 页';
-  if (!searchPage.items.length) {
+  byId('search-pages').hidden = page === 1 && !hasMore;
+  byId('search-page').textContent = '第 ' + page + ' 页';
+  if (!items.length) {
     const empty = document.createElement('li');
     empty.className = 'hint';
-    empty.textContent = '没有找到匹配的 Skill。可以换个关键词或粘贴详情链接。';
+    empty.textContent = github ? '没有找到匹配的公开仓库。请换个仓库名或粘贴仓库链接。'
+      : '没有找到匹配的 Skill。可以换个关键词或粘贴详情链接。';
     resultsList.append(empty);
   }
-  for (const skill of searchPage.items) {
+  for (const result of items) {
     const li = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'result-button';
-    button.title = '预览 ' + skill.name;
-    button.append(skillPreviewText(skill, skill.publisher));
+    button.title = '预览 ' + result.name;
+    button.append(github ? entryText(result.name, result.description) : skillPreviewText(result, result.publisher));
     button.addEventListener('click', () => {
-      sourceInput.value = skill.input;
-      withSourceRequest(() => previewSource(getSource('skillhub', skill.input, sourceVersion.value)));
+      if (!github) sourceInput.value = result.input;
+      withSourceRequest(() => previewSource(getSource(kind, result.input, sourceVersion.value), github ? result.name : ''));
     });
     li.append(button);
     resultsList.append(li);
   }
 }
 
-async function searchHub(query, page) {
+async function searchSources(kind, query, page) {
   clearInstallPreview();
-  const data = await api('search', { query, page });
-  searchPage = { ...data, query };
+  const data = await api('search', { kind, query, page });
+  searchPage = { ...data, kind, query };
   renderSearch();
 }
 
-async function previewSource(source) {
+async function previewSource(source, repositoryName = '') {
   clearInstallPreview();
   const data = await api('preview', { source });
   if (!data.candidates.length) throw new Error('此来源没有可安装的 Skill。');
@@ -304,7 +323,8 @@ async function previewSource(source) {
     label.append(checkbox, skillPreviewText(candidate));
     list.append(label);
   }
-  byId('candidate-title').textContent = '发现 ' + data.candidates.length + ' 个可安装 Skill';
+  const candidateTitle = '发现 ' + data.candidates.length + ' 个可安装 Skill';
+  byId('candidate-title').textContent = repositoryName ? repositoryName + ' · ' + candidateTitle : candidateTitle;
   installForm.hidden = false;
   if (searchPage?.items.length) installForm.scrollIntoView({ block: 'nearest' });
 }
@@ -553,9 +573,11 @@ function reflectUpdateSource() {
   const kind = updateForm.elements.namedItem('kind').value;
   const settings = sourceSettings[kind];
   const input = byId('update-source-input');
-  byId('update-source-label').textContent = kind === 'skillhub' ? 'SkillHub 链接或标识' : settings.label;
+  const referenceLabels = { github: 'GitHub 完整仓库名或链接', skillhub: 'SkillHub 链接或标识' };
+  byId('update-source-label').textContent = referenceLabels[kind] || settings.label;
   byId('update-version-field').hidden = kind !== 'skillhub';
-  input.placeholder = kind === 'skillhub' ? '@发布者/技能名' : settings.placeholder;
+  const referenceExamples = { github: 'owner/repo 或 GitHub 链接', skillhub: '@发布者/技能名' };
+  input.placeholder = referenceExamples[kind] || settings.placeholder;
 }
 
 function openUpdate(item) {
@@ -639,6 +661,8 @@ keepDialogOpen(installDialog, () => installWriting);
 byId('dismiss-notification').addEventListener('click', () => notify(''));
 sourceInput.addEventListener('input', () => {
   clearInstallPreview();
+  if (searchPage?.kind === 'github') clearSearch();
+  setMessage(sourceError, '');
   updateSourceControls();
 });
 sourceVersion.addEventListener('input', () => {
@@ -654,13 +678,13 @@ sourceForm.addEventListener('submit', (event) => {
     return;
   }
   withSourceRequest(() => {
-    if (sourceKind === 'skillhub' && !isHubReference(input)) return searchHub(input, 1);
+    if (isSourceSearch(sourceKind, input)) return searchSources(sourceKind, input, 1);
     clearSearch();
     return previewSource(getSource(sourceKind, input, sourceVersion.value));
   });
 });
-byId('search-prev').addEventListener('click', () => withSourceRequest(() => searchHub(searchPage.query, searchPage.page - 1)));
-byId('search-next').addEventListener('click', () => withSourceRequest(() => searchHub(searchPage.query, searchPage.page + 1)));
+byId('search-prev').addEventListener('click', () => withSourceRequest(() => searchSources(searchPage.kind, searchPage.query, searchPage.page - 1)));
+byId('search-next').addEventListener('click', () => withSourceRequest(() => searchSources(searchPage.kind, searchPage.query, searchPage.page + 1)));
 byId('pick-folder').addEventListener('click', () => withSourceRequest(async () => {
   const { path } = await api('pickFolder');
   if (!path) return;

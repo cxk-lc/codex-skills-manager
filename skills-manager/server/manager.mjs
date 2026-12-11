@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { prepareSource, searchHub } from './sources.mjs';
+import { prepareSource, searchGitHub, searchHub } from './sources.mjs';
 import {
   applySkillRule, assertNoLinks, atomicWrite, configRules, createLock, defaultLocations,
   isImplicit, optionalText, overridePolicy, pathExists, policyFilename, readSkillHeader, samePath,
@@ -142,6 +142,7 @@ export function createManager({
   codexHome = defaultLocations().codexHome,
   prepare = prepareSource,
   search = searchHub,
+  searchRepositories = searchGitHub,
 } = {}) {
   const userRoot = path.join(codexHome, 'skills');
   const configFile = path.join(codexHome, 'config.toml');
@@ -443,7 +444,10 @@ export function createManager({
 
   async function dispatch(action, body = {}, projectPath) {
     if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new Error('请求格式无效。');
-    if (action === 'search') return search(body.query ?? '', body.page);
+    if (action === 'search') {
+      const providerSearch = body.kind === 'github' ? searchRepositories : search;
+      return providerSearch(body.query ?? '', body.page);
+    }
     const project = await resolveProject(projectPath);
     switch (action) {
       case 'list':

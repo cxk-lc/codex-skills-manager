@@ -10,6 +10,7 @@
 
 - 个人安装目录优先使用 CODEX_HOME/skills（本机 Windows App Server 已验证），兼容列出用户 .agents/skills。项目安装使用所选工作区或 Git 根目录的 .agents/skills。按实际 SKILL.md 路径区分同名条目。
 - GitHub 以源目录及提交追踪。SkillHub 用发布者命名空间和明确版本。文件夹来源按文件内容指纹识别变化。新版先暂存和验证，保留当前调用方式，可恢复被替换内容。
+- GitHub 仓库搜索使用公开 REST 仓库搜索接口，并限定匹配仓库名。只有用户选择结果后才解析仓库并扫描 Skill。
 - 调用策略写入 agents/openai.yaml 的 policy.allow_implicit_invocation。禁用写入 CODEX_HOME/config.toml 的 skills.config 路径条目。尽量保留无关 YAML、TOML 字段和注释。
 - 回环界面使用随机会话凭证、来源校验和隔离的项目上下文。预览内容来自只读探测，安装写入固定 Skill 目录。解包拒绝逃逸路径和符号链接，复制和归档内容不执行。
 - 本地注册使用 repo-local marketplace。自测使用隔离的 CODEX_HOME 和测试项目，避免测试安装影响个人 Skill。

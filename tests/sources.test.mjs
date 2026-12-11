@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
-import { prepareSource, searchHub } from '../skills-manager/server/sources.mjs';
+import { prepareSource, searchGitHub, searchHub } from '../skills-manager/server/sources.mjs';
 
 const description = 'Source adapter test fixture.';
 const skill = (name, version = '1.2.0') => [
@@ -127,6 +127,47 @@ test('SkillHub rejects archives with escape paths, streams, links and case colli
       await assert.rejects(() => prepareSource({ kind: 'skillhub', input: '@publisher/sample' }), message);
     });
   }
+});
+
+test('GitHub searches public repository names, keeping the server result order', async t => {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url.origin + url.pathname, 'https://api.github.com/search/repositories');
+    assert.equal(url.searchParams.get('q'), 'agent-skills in:name is:public');
+    assert.equal(url.searchParams.get('page'), '2');
+    assert.equal(url.searchParams.get('per_page'), '20');
+    assert.equal(url.searchParams.get('sort'), null);
+    assert.equal(options.headers.Authorization, undefined);
+    return Response.json({ total_count: 58, items: [
+      { full_name: 'team/agent-skills', description: '可安装的 Skill', private: false },
+      { full_name: 'someone/agent-skills', description: null, private: false, html_url: 'https://example.com/' },
+      { full_name: 'team/private-agent-skills', private: true },
+      { full_name: 'team/../agent-skills', private: false },
+    ] });
+  });
+  assert.deepEqual(await searchGitHub('  agent-skills  ', 2), { items: [
+    { name: 'team/agent-skills', input: 'https://github.com/team/agent-skills', description: '可安装的 Skill', publisher: 'team' },
+    { name: 'someone/agent-skills', input: 'https://github.com/someone/agent-skills', description: '', publisher: 'someone' },
+  ], page: 2, hasMore: true });
+});
+
+test('GitHub search prevents qualifier injection and caps pagination', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url.searchParams.get('q'), 'agent "OR" skill in:name is:public');
+    return Response.json({ total_count: 2400, items: [] });
+  });
+  await assert.rejects(() => searchGitHub('test in:readme'), /仓库名称关键词/);
+  await assert.rejects(() => searchGitHub('owner/repo'), /直接预览/);
+  await assert.rejects(() => searchGitHub('test', 51), /参数无效/);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(await searchGitHub('agent OR skill', 50), { items: [], page: 50, hasMore: false });
+});
+
+test('GitHub search surfaces an exhausted unauthenticated rate limit', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{}', {
+    status: 403, headers: { 'X-RateLimit-Remaining': '0' },
+  }));
+  await assert.rejects(() => searchGitHub('agent-skills'), /HTTP 403.*频率达到上限/);
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test('GitHub pinned directory and SKILL.md links stage a skill and retain its repository path', async t => {

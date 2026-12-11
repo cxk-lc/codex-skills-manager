@@ -33,6 +33,25 @@ async function fixture(t, options = {}) {
   };
 }
 
+test('搜索按来源分派并兼容旧版 SkillHub 请求', async (t) => {
+  const { dispatch } = await fixture(t, {
+    search: async (query, page) => ({ items: [{ name: query }], page, hasMore: false }),
+    searchRepositories: async (query, page) => ({ items: [{ name: 'owner/' + query }], page, hasMore: true }),
+  });
+  assert.deepEqual(await dispatch('search', { kind: 'github', query: 'skills', page: 2 }), {
+    items: [{ name: 'owner/skills' }],
+    page: 2,
+    hasMore: true,
+  });
+  for (const kind of [undefined, 'skillhub']) {
+    assert.deepEqual(await dispatch('search', { kind, query: 'skills', page: 1 }), {
+      items: [{ name: 'skills' }],
+      page: 1,
+      hasMore: false,
+    });
+  }
+});
+
 test('本地安装、作用域隔离、三个调用状态、更新保留状态与旧版', async (t) => {
   const { dispatch, codexHome, project, scratch } = await fixture(t);
   const sourceFolder = await writeSkill(path.join(scratch, 'sources'), 'skill-sample', '1.0.0');
