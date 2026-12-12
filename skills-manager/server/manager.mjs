@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { prepareSource, searchGitHub, searchHub } from './sources.mjs';
@@ -17,17 +18,27 @@ function isBelow(root, folder) {
   return Boolean(relative) && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
+function resolveCodexHome(folder) {
+  try {
+    return realpathSync.native(folder);
+  } catch (error) {
+    // A new profile may not have a Codex directory until its first install.
+    if (error.code === 'ENOENT') return path.resolve(folder);
+    throw error;
+  }
+}
+
 function defaultBackupRoot(root) {
   return path.join(path.dirname(root), '.skills-manager-backups');
 }
 
-async function resolveBackupRoot(requested) {
+async function resolveBackupRoot(requested, resolveAlias) {
   const value = typeof requested === 'string' ? requested.trim() : '';
   const windows = process.platform === 'win32';
   if (!value || !path.isAbsolute(value) || value.includes('\0') || (windows && !/^[a-z]:[\\/]/i.test(value))) {
     throw new Error('请输入本机备份文件夹的绝对路径。');
   }
-  const absolute = path.resolve(value);
+  const absolute = resolveAlias(path.resolve(value));
   const { root } = path.parse(absolute);
   const segments = absolute.slice(root.length).split(path.sep).filter(Boolean);
   if (windows && segments.some(segment => /[ .]$|[<>:"|?*\u0000-\u001f]|^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(segment))) {
@@ -181,11 +192,21 @@ function recordFor(candidate) {
 
 export function createManager({
   home = defaultLocations().home,
-  codexHome = defaultLocations().codexHome,
+  codexHome: configuredHome = defaultLocations().codexHome,
   prepare = prepareSource,
   search = searchHub,
   searchRepositories = searchGitHub,
 } = {}) {
+  // Resolve only the trusted Codex home. Descendants still pass assertNoLinks.
+  const codexHome = resolveCodexHome(configuredHome);
+  const defaultHome = path.join(home, '.codex');
+  let linkedHome = null;
+  if (!samePath(configuredHome, codexHome)) {
+    linkedHome = configuredHome;
+  } else if (!samePath(defaultHome, codexHome) && samePath(resolveCodexHome(defaultHome), codexHome)) {
+    // Codex can pass the physical CODEX_HOME even when older records use the link.
+    linkedHome = defaultHome;
+  }
   const userRoot = path.join(codexHome, 'skills');
   const configFile = path.join(codexHome, 'config.toml');
   const dataDir = path.join(codexHome, 'skills-manager');
@@ -193,9 +214,27 @@ export function createManager({
   const withLock = createLock(dataDir);
   const sessions = new Map();
 
+  function resolveAlias(filename) {
+    if (!linkedHome || (!samePath(linkedHome, filename) && !isBelow(linkedHome, filename))) return filename;
+    return path.join(codexHome, path.relative(linkedHome, filename));
+  }
+
+  function ruleTarget(skill) {
+    if (!linkedHome || !isBelow(userRoot, skill.path)) return skill;
+    return { ...skill, alternatePath: path.join(linkedHome, path.relative(codexHome, skill.path)) };
+  }
+
   async function readRegistry() {
     const original = await optionalText(registryFile);
     const records = original ? JSON.parse(original) : {};
+    if (linkedHome) {
+      for (const id of Object.keys(records)) {
+        if (!isBelow(path.join(linkedHome, 'skills'), id)) continue;
+        const canonical = keyFor(resolveAlias(id));
+        records[canonical] ??= records[id];
+        delete records[id];
+      }
+    }
     return { original, records };
   }
 
@@ -284,7 +323,7 @@ export function createManager({
         error: policyError || configurationError || undefined,
         implicit,
       };
-      item.status = skillEnabled(rules, item) ? (implicit ? 'auto' : 'manual') : 'disabled';
+      item.status = skillEnabled(rules, ruleTarget(item)) ? (implicit ? 'auto' : 'manual') : 'disabled';
       if (item.writable) {
         try {
           await assertNoLinks(filename);
@@ -387,7 +426,7 @@ export function createManager({
           names.add(key);
           const prepared = await stage(root, candidate, body.status === 'auto');
           newSkills.push({ ...prepared, key, target, candidate, moved: false });
-          updatedConfig = applySkillRule(updatedConfig, { name: candidate.name, path: filename }, body.status !== 'disabled');
+          updatedConfig = applySkillRule(updatedConfig, ruleTarget({ name: candidate.name, path: filename }), body.status !== 'disabled');
           registry.records[key] = recordFor(candidate);
         }
         await writeConfig(originalConfig, updatedConfig);
@@ -423,7 +462,7 @@ export function createManager({
       const filename = policyFilename(root);
       const originalPolicy = await optionalText(filename);
       const originalConfig = await optionalText(configFile);
-      const updatedConfig = applySkillRule(originalConfig, item, body.status !== 'disabled');
+      const updatedConfig = applySkillRule(originalConfig, ruleTarget(item), body.status !== 'disabled');
       if (body.status !== 'disabled') await overridePolicy(root, body.status === 'auto');
       const updatedPolicy = await optionalText(filename);
       try {
@@ -450,7 +489,7 @@ export function createManager({
       const stageParent = path.dirname(root);
       let backupRoot;
       if (keepBackup) {
-        backupRoot = body.backupPath === undefined ? defaultBackupRoot(root) : await resolveBackupRoot(body.backupPath);
+        backupRoot = body.backupPath === undefined ? defaultBackupRoot(root) : await resolveBackupRoot(body.backupPath, resolveAlias);
         const skillRoots = [...roots.map(({ folder }) => folder), path.join(codexHome, 'plugins', 'cache')];
         if (skillRoots.some((folder) => samePath(backupRoot, folder) || isBelow(folder, backupRoot))
           || backupRoot.split(path.sep).some((segment, index, segments) => (
@@ -463,7 +502,7 @@ export function createManager({
       }
       const backup = backupRoot ? path.join(backupRoot, path.basename(target) + '-' + randomUUID()) : null;
       const originalConfig = await optionalText(configFile);
-      const updatedConfig = removeSkillRule(originalConfig, item);
+      const updatedConfig = removeSkillRule(originalConfig, ruleTarget(item));
       const registry = await readRegistry();
       const hadRecord = Object.hasOwn(registry.records, item.id);
       delete registry.records[item.id];

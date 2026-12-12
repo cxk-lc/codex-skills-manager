@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
@@ -114,10 +114,14 @@ test('local panel rejects stale links, invalid body, and requests from other ori
 test('MCP stdio exposes the global sidebar panel and isolates its UI-only actions', async (t) => {
   const temporary = await temporaryDirectory(t);
   const project = join(temporary, 'sample project');
-  const codexHome = join(temporary, 'codex');
+  const codexHome = join(temporary, '.codex');
+  const physicalHome = join(temporary, 'Codex data');
   await mkdir(project);
-  await mkdir(codexHome);
-  const launch = fileURLToPath(new URL('../skills-manager/server/main.mjs', import.meta.url));
+  await mkdir(physicalHome);
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  await symlink(physicalHome, codexHome, linkType);
+  await symlink(fileURLToPath(new URL('../skills-manager/', import.meta.url)), join(physicalHome, 'plugin'), linkType);
+  const launch = join(codexHome, 'plugin', 'server', 'main.mjs');
   const child = spawn(process.execPath, [launch], {
     env: { ...process.env, CODEX_HOME: codexHome, USERPROFILE: temporary, HOME: temporary },
     stdio: ['pipe', 'pipe', 'pipe'],

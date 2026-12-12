@@ -93,10 +93,15 @@ const configData = (source) => {
 
 export const configRules = (source) => configData(source).skills?.config ?? [];
 
+function matchesSkillPath(filename, skill) {
+  return typeof filename === 'string' && path.isAbsolute(filename)
+    && (samePath(filename, skill.path) || (skill.alternatePath && samePath(filename, skill.alternatePath)));
+}
+
 export function skillEnabled(rules, skill) {
   let enabled = true;
   for (const rule of rules) {
-    if ((typeof rule.path === 'string' && path.isAbsolute(rule.path) && samePath(rule.path, skill.path))
+    if (matchesSkillPath(rule.path, skill)
       || (typeof rule.name === 'string' && rule.name === skill.name)) {
       enabled = rule.enabled !== false;
     }
@@ -138,10 +143,10 @@ export function removeSkillRule(source, skill) {
     } catch {
       continue;
     }
-    if (!path.isAbsolute(rulePath) || !samePath(rulePath, skill.path)) continue;
+    if (!matchesSkillPath(rulePath, skill)) continue;
     const candidate = updated.slice(0, match.index) + updated.slice(match.index + match[0].length);
     // Identical text can occur inside a TOML multiline value or an edited table.
-    if (onlyRemovesExactRule(updated, candidate, skill.path)) updated = candidate;
+    if (onlyRemovesExactRule(updated, candidate, rulePath)) updated = candidate;
   }
   return updated;
 }

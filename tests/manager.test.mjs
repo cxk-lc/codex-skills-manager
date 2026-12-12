@@ -16,12 +16,18 @@ async function writeSkill(root, name, version, body = '测试正文') {
   return folder;
 }
 
-async function fixture(t, options = {}) {
+async function fixture(t, { linkedHome = false, ...options } = {}) {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'skills-manager-test-'));
   const home = path.join(scratch, 'user 目录');
   const codexHome = path.join(home, '.codex');
   const project = path.join(scratch, '项目');
   await fs.mkdir(project, { recursive: true });
+  if (linkedHome) {
+    const actual = path.join(scratch, '实际 Codex 目录');
+    await fs.mkdir(actual);
+    await fs.mkdir(home);
+    await fs.symlink(actual, codexHome, process.platform === 'win32' ? 'junction' : 'dir');
+  }
   const manager = createManager({ home, codexHome, ...options });
   t.after(async () => {
     await manager.close();
@@ -32,6 +38,106 @@ async function fixture(t, options = {}) {
     dispatch: (action, data, context = project) => manager.dispatch(action, data, context),
   };
 }
+
+test('根目录联接支持个人和项目安装、调用策略、更新及卸载', async (t) => {
+  const { dispatch, scratch, codexHome } = await fixture(t, { linkedHome: true });
+  const actual = await fs.realpath(codexHome);
+  const source = { kind: 'local', input: await writeSkill(scratch, 'root-link', '1') };
+  async function install(scope) {
+    const preview = await dispatch('preview', { source });
+    const { items: [item] } = await dispatch('install', {
+      scope, token: preview.token, keys: [preview.candidates[0].key], status: 'manual',
+    });
+    return item;
+  }
+  const personal = await install('personal');
+  const project = await install('project');
+  assert.equal(personal.writable, true);
+  assert.equal(personal.uninstallable, true);
+  assert.equal(await fs.realpath(personal.path), path.join(actual, 'skills', 'root-link', 'SKILL.md'));
+  for (const status of ['auto', 'disabled', 'manual']) {
+    const { item } = await dispatch('setStatus', { id: personal.id, status });
+    assert.equal(item.status, status);
+    const policy = await fs.readFile(path.join(actual, 'skills', 'root-link', 'agents', 'openai.yaml'), 'utf8');
+    assert.ok(policy.includes('allow_implicit_invocation: ' + (status !== 'manual')));
+  }
+  await writeSkill(scratch, 'root-link', '2');
+  const next = await dispatch('checkUpdate', { id: personal.id });
+  const updated = await dispatch('update', { id: personal.id, token: next.token });
+  assert.equal(updated.item.version, '2');
+  assert.equal(updated.item.status, 'manual');
+  const removed = await dispatch('uninstall', { id: personal.id });
+  assert.match(await fs.readFile(path.join(removed.backup, 'SKILL.md'), 'utf8'), /version: "2"/);
+  assert.deepEqual((await dispatch('list')).items.map(item => item.id), [project.id]);
+  await dispatch('uninstall', { id: project.id, backup: false });
+  assert.equal((await fs.lstat(codexHome)).isSymbolicLink(), true);
+});
+
+test('根目录联接兼容原有安装登记及路径规则', async (t) => {
+  const { dispatch, home, codexHome, scratch } = await fixture(t, { linkedHome: true });
+  const actual = await fs.realpath(codexHome);
+  const folder = await writeSkill(path.join(codexHome, 'skills'), 'existing', '1');
+  const file = path.join(folder, 'SKILL.md');
+  const oldId = process.platform === 'win32' ? file.toLowerCase() : file;
+  const config = path.join(actual, 'config.toml');
+  const registry = path.join(actual, 'skills-manager', 'installs.json');
+  const source = { kind: 'local', input: await writeSkill(scratch, 'existing', '2') };
+  await fs.mkdir(path.dirname(registry));
+  await fs.writeFile(registry, JSON.stringify({ [oldId]: { version: '1', source } }));
+  const preference = '# 保留用户设置\n';
+  await fs.writeFile(config, applySkillRule(preference, { path: file, name: 'existing' }, false));
+  const { items: [installed] } = await dispatch('list');
+  assert.equal(installed.status, 'disabled');
+  assert.deepEqual(installed.source, source);
+  const hostManager = createManager({ home, codexHome: actual });
+  t.after(() => hostManager.close());
+  const { items: [fromHost] } = await hostManager.dispatch('list');
+  assert.equal(fromHost.id, installed.id);
+  assert.equal(fromHost.status, 'disabled');
+  assert.deepEqual(fromHost.source, source);
+  const { item } = await dispatch('setStatus', { id: installed.id, status: 'manual' });
+  assert.equal(item.status, 'manual');
+  assert.equal((await fs.readFile(config, 'utf8')).trim(), preference.trim());
+  await dispatch('uninstall', { id: installed.id, backupPath: path.join(codexHome, 'my-backups') });
+  assert.deepEqual(JSON.parse(await fs.readFile(registry, 'utf8')), {});
+  assert.equal((await fs.readdir(path.join(actual, 'my-backups'))).length, 1);
+});
+
+test('允许根目录联接时，技能目录和子目录联接依然受保护', async (t) => {
+  const { dispatch, codexHome, scratch } = await fixture(t, { linkedHome: true });
+  const nestedLink = process.platform === 'win32' ? 'junction' : 'dir';
+  const outside = await writeSkill(scratch, 'outside', '1');
+  const root = path.join(codexHome, 'skills');
+  await fs.mkdir(root);
+  await fs.symlink(outside, path.join(root, 'linked-skill'), nestedLink);
+  const folder = await writeSkill(root, 'linked-policy', '1');
+  await fs.symlink(outside, path.join(folder, 'agents'), nestedLink);
+  const { items } = await dispatch('list');
+  const linked = items.find(item => item.name === 'outside');
+  assert.equal(linked.writable, false);
+  assert.equal(linked.uninstallable, false);
+  await assert.rejects(dispatch('uninstall', { id: linked.id, backup: false }), /不在当前范围|符号链接/);
+  const policy = items.find(item => item.name === 'linked-policy');
+  await assert.rejects(dispatch('setStatus', { id: policy.id, status: 'manual' }), /联接/);
+  assert.deepEqual(await fs.readdir(outside), ['SKILL.md']);
+});
+
+test('根目录下的 skills 或写入锁目录再次联接时拒绝安装', async (t) => {
+  for (const subfolder of ['skills', 'skills-manager']) {
+    await t.test(subfolder, async (t) => {
+      const { dispatch, codexHome, scratch } = await fixture(t, { linkedHome: true });
+      const outside = path.join(scratch, 'other');
+      await fs.mkdir(outside);
+      await fs.symlink(outside, path.join(codexHome, subfolder), process.platform === 'win32' ? 'junction' : 'dir');
+      const source = { kind: 'local', input: await writeSkill(scratch, 'blocked', '1') };
+      const preview = await dispatch('preview', { source });
+      await assert.rejects(dispatch('install', {
+        scope: 'personal', token: preview.token, keys: [preview.candidates[0].key], status: 'auto',
+      }), /符号链接或目录联接/);
+      assert.deepEqual(await fs.readdir(outside), []);
+    });
+  }
+});
 
 test('搜索按来源分派并兼容旧版 SkillHub 请求', async (t) => {
   const { dispatch } = await fixture(t, {
