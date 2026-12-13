@@ -17,6 +17,7 @@
 - 调用策略写入 agents/openai.yaml 的 policy.allow_implicit_invocation。禁用写入 CODEX_HOME/config.toml 的 skills.config 路径条目。尽量保留无关 YAML、TOML 字段和注释。
 - 回环界面使用随机会话凭证、来源校验和隔离的项目上下文。预览内容来自只读探测，安装写入固定 Skill 目录。解包拒绝逃逸路径和符号链接，复制和归档内容不执行。
 - 本地注册使用 repo-local marketplace。自测使用隔离的 CODEX_HOME 和测试项目，避免测试安装影响个人 Skill。
+- 启动器加载后将 PowerShell 和子进程的工作目录切换到 PowerShell 安装目录，防止 Windows 在插件使用中锁定待移除的版本缓存。
 
 ## 界面实现
 

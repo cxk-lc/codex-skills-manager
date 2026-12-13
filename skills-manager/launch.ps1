@@ -1,5 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
+# Both PowerShell and Node must release the installed cache directory on Windows.
+Set-Location -LiteralPath $PSHOME
+[Environment]::CurrentDirectory = $PSHOME
+
 $bundledNode = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe'
 $pathNode = Get-Command node.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
 $candidates = @($env:SKILLS_MANAGER_NODE, $pathNode, $bundledNode)
