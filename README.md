@@ -2,7 +2,7 @@
 
 在 Windows 的中文面板中安装 GitHub、SkillHub 和本地文件夹里的 Skill。可选个人或当前项目范围，按 Skill 设置允许自动调用、仅手动调用和禁用，并查看和更新版本。
 
-## 在 Windows Codex 安装
+## 在 Windows Codex 安装或升级（v0.7.2 起）
 
 1. 将交付 ZIP 解压到一个固定目录。该目录应直接包含 `.agents` 和 `skills-manager`。
 2. 在该目录打开 PowerShell，首次安装、升级或换目录重装都运行同一条命令。
@@ -11,9 +11,38 @@
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-卸载插件后，Codex 可能保留旧的本地市场登记。换目录重装时，脚本会核对旧来源并更新登记。使用旧版安装包遇到同名来源冲突时，先确认 `createinstaller-local` 只包含技能管理器，然后运行 `codex plugin marketplace remove createinstaller-local`，再按旧版说明从新目录安装。如果出现缓存被占用的提示，先完全退出 Codex，再从外部 PowerShell 安装。
+安装完成后重新启动 Codex。若从旧版升级，脚本会在遇到同名来源冲突时核对旧市场，并将技能管理器的登记切换到新目录。
 
 如果终端找不到 `codex`，确认 Codex CLI 可在该终端中调用，或在桌面端的插件设置中添加该本地来源。插件使用 Node.js 24，会尝试使用 PATH 上的 Node 或 Codex 自带的运行时。也可把 `SKILLS_MANAGER_NODE` 设为 Node 24 的 `node.exe` 绝对路径。GitHub 安装使用 PATH 上的 Git，SkillHub 和本地文件夹安装可独立使用。
+
+## 旧版插件的卸载和重装（v0.7.1 及以前）
+
+在 Codex 插件设置中卸载「技能管理器」后，Codex 可能仍记着旧的解压目录。换目录重装时，就会出现以下提示。
+
+```text
+Error: marketplace 'createinstaller-local' is already added from a different source; remove it before adding this source
+```
+
+**如果准备升级到 v0.7.2 或更高版本**，完全退出 Codex，在新版解压目录运行上面的 `install.ps1` 即可。
+
+### 卸载旧版并清理市场登记
+
+1. 在 Codex 的插件设置中卸载「技能管理器」。已经卸载的用户从第 2 步开始。
+2. 完全退出 Codex，在 Windows 中单独打开 PowerShell。若卸载时提示文件被占用或拒绝访问，先运行 `codex plugin remove skills-manager@createinstaller-local` 完成卸载。
+3. 确认 `createinstaller-local` 只包含技能管理器后，运行以下命令移除旧市场登记。已安装的个人及项目 Skill 和备份文件都会保留。
+
+```powershell
+codex plugin marketplace remove createinstaller-local
+```
+
+### 继续使用旧版安装包
+
+清理旧登记后，在包含 `.agents` 和 `skills-manager` 的解压目录里打开 PowerShell，依次运行以下命令，再启动 Codex。
+
+```powershell
+codex plugin marketplace add "$((Get-Location).Path)"
+codex plugin add skills-manager@createinstaller-local
+```
 
 ## 打开面板
 
