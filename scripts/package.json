@@ -1,0 +1,10 @@
+{
+  "name": "skills-manager-packaging",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "ajv": "8.20.0",
+    "esbuild-wasm": "0.28.2",
+    "fflate": "0.8.4"
+  }
+}

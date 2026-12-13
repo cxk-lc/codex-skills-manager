@@ -51,7 +51,9 @@ test('Windows 卸载后可以从新目录重装，独立保留其他插件市场
   for (const dir of [profile, previous, current]) await mkdir(dir);
   for (const folder of [previous, current]) {
     for (const part of ['install.ps1', '.agents/plugins', 'skills-manager']) {
-      await cp(join(repository, part), join(folder, part), { recursive: true });
+      await cp(join(repository, part), join(folder, part), {
+        recursive: true, filter: filename => !filename.endsWith('node_modules'),
+      });
     }
   }
   const env = { ...process.env, CODEX_HOME: profile, USERPROFILE: root, HOME: root };

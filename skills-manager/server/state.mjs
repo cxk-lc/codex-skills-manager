@@ -3,8 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { parse as parseToml, stringify as stringifyToml } from 'smol-toml';
-import { parse, parseDocument, isMap } from 'yaml';
+import { isMap, parse, parseDocument, parseToml, stringifyToml } from './vendor.mjs';
 
 const ownRule = /(?:^|\r?\n)# Skills Manager override\r?\n\[\[skills\.config\]\]\r?\npath = ("(?:[^"\\]|\\.)*")\r?\nenabled = (?:true|false)(?=\r?\n|$)/g;
 

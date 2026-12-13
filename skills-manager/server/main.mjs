@@ -25,15 +25,12 @@ const assets = {
   'style.css': ['style.css', 'text/css; charset=utf-8'],
   'app.js': ['app.js', 'text/javascript; charset=utf-8'],
 };
-const icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">'
-  + '<rect width="48" height="48" rx="12" fill="#176449"/>'
-  + '<path d="m13 21 17-7M15 27l17-7m-15 13 17-7" stroke="#fff" stroke-width="3.2" stroke-linecap="round" fill="none"/>'
-  + '</svg>';
+const icon = await readFile(new URL('../assets/icon.svg', import.meta.url));
 const tool = {
   name: toolName,
   title: '技能管理器',
   description: '显示本机 Skill 管理面板。聊天有项目时可以传入其绝对路径。无法显示内嵌面板时，可打开返回的本机链接。',
-  icons: [{ src: 'data:image/svg+xml;base64,' + Buffer.from(icon).toString('base64'), mimeType: 'image/svg+xml', sizes: ['any'] }],
+  icons: [{ src: 'data:image/svg+xml;base64,' + icon.toString('base64'), mimeType: 'image/svg+xml', sizes: ['any'] }],
   inputSchema: {
     type: 'object',
     additionalProperties: false,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
@@ -120,7 +120,9 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
   await mkdir(physicalHome);
   const linkType = process.platform === 'win32' ? 'junction' : 'dir';
   await symlink(physicalHome, codexHome, linkType);
-  await symlink(fileURLToPath(new URL('../skills-manager/', import.meta.url)), join(physicalHome, 'plugin'), linkType);
+  await cp(fileURLToPath(new URL('../skills-manager/', import.meta.url)), join(physicalHome, 'plugin'), {
+    recursive: true, filter: filename => !filename.endsWith('node_modules'),
+  });
   const launch = join(codexHome, 'plugin', 'server', 'main.mjs');
   const child = spawn(process.execPath, [launch], {
     env: { ...process.env, CODEX_HOME: codexHome, USERPROFILE: temporary, HOME: temporary },

@@ -13,11 +13,6 @@ if ([IO.Path]::GetExtension($OutputPath) -ne '.zip') {
 }
 
 $source = Join-Path $repository 'skills-manager'
-foreach ($dependency in @('smol-toml', 'yaml', 'yauzl', 'pend')) {
-    if (-not (Test-Path -LiteralPath (Join-Path $source "node_modules\$dependency\package.json"))) {
-        throw 'Dependencies are missing. Run npm ci --prefix skills-manager first.'
-    }
-}
 
 $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
 $stage = [IO.Path]::GetFullPath((Join-Path $tempRoot ('codex-skills-manager-' + [guid]::NewGuid().ToString('N'))))
@@ -33,7 +28,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $repository 'docs\acceptance-checklist.md') -Destination $documentation
     $target = Join-Path $stage 'skills-manager'
     New-Item -ItemType Directory -Path $target | Out-Null
-    foreach ($name in @('plugin.json', '.codex-plugin', '.mcp.json', 'mcp.json', 'launch.ps1', 'package.json', 'server', 'ui', 'node_modules')) {
+    foreach ($name in @('plugin.json', '.codex-plugin', '.mcp.json', 'mcp.json', 'launch.ps1', 'package.json', 'server', 'ui', 'assets', 'THIRD-PARTY-NOTICES.txt')) {
         Copy-Item -LiteralPath (Join-Path $source $name) -Destination $target -Recurse
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem

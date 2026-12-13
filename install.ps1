@@ -44,10 +44,9 @@ if (-not (Test-SkillManagerSource $source)) {
     throw '请在完整解压的技能管理器目录中运行安装脚本。'
 }
 foreach ($file in @('plugin.json', 'launch.ps1', 'server\main.mjs', 'ui\index.html',
-                    'node_modules\yaml\package.json', 'node_modules\smol-toml\package.json',
-                    'node_modules\yauzl\package.json', 'node_modules\pend\package.json')) {
+                    'server\vendor.mjs', 'assets\icon.svg', 'mcp.json', 'THIRD-PARTY-NOTICES.txt')) {
     if (-not (Test-Path -LiteralPath (Join-Path $source "skills-manager\$file") -PathType Leaf)) {
-        throw "安装文件缺失：$file。请解压完整的 Windows 安装包，或先在源码目录安装依赖。"
+        throw "安装文件缺失：$file。请解压完整的 Windows 安装包。"
     }
 }
 

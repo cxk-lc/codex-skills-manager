@@ -5,8 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, write
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { parseDocument } from 'yaml';
-import yauzl from 'yauzl';
+import { parseDocument, yauzl } from './vendor.mjs';
 
 const stagePrefix = 'codex-skill-source-';
 const maxEntries = 15_000;

@@ -13,12 +13,12 @@ foreach ($candidate in $candidates) {
         continue
     }
 
-    $majorVersion = & $candidate -p "process.versions.node.split('.')[0]"
-    if ($LASTEXITCODE -eq 0 -and $majorVersion -match '^\d+$' -and [int]$majorVersion -ge 24) {
+    $nodeVersion = & $candidate -p "process.versions.node.split('-')[0]"
+    if ($LASTEXITCODE -eq 0 -and [version]$nodeVersion -ge [version]'24.5.0') {
         & $candidate (Join-Path $PSScriptRoot 'server\main.mjs') @args
         exit $LASTEXITCODE
     }
 }
 
-[Console]::Error.WriteLine('Skills Manager needs Node.js 24+. Install it or set SKILLS_MANAGER_NODE to node.exe.')
+[Console]::Error.WriteLine('Skills Manager needs Node.js 24.5+. Install it or set SKILLS_MANAGER_NODE to node.exe.')
 exit 1

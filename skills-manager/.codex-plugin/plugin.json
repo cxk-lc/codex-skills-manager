@@ -1,12 +1,14 @@
 {
   "name": "skills-manager",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "description": "在 Windows 本机的可视化面板中安装、更新和配置 Codex Skill。",
   "author": {
     "name": "CreateInstaller"
   },
   "mcpServers": "./.mcp.json",
   "interface": {
+    "logo": "./assets/icon.svg",
+    "composerIcon": "./assets/icon.svg",
     "displayName": "Codex 技能管理器",
     "shortDescription": "可视化安装和管理本地 Skill",
     "longDescription": "从 GitHub、SkillHub 或本地目录安装和更新个人及项目 Skill，并配置每项技能的调用方式。",
