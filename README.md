@@ -2,10 +2,30 @@
 
 在 Windows 的中文面板中安装 GitHub、SkillHub 和本地文件夹里的 Skill。可选个人或当前项目范围，按 Skill 设置允许自动调用、仅手动调用和禁用，并查看和更新版本。
 
-## 在 Windows Codex 安装或升级（v0.7.2 起）
+## 安装到 Windows Codex
 
-1. 将交付 ZIP 解压到一个固定目录。该目录应直接包含 `.agents` 和 `skills-manager`。
-2. 在该目录打开 PowerShell，首次安装、升级或换目录重装都运行同一条命令。
+从 v0.8.0 起，可以选择以下任一方式。使用同一份安装即可。三种方式都包含插件运行依赖，使用时需要 Windows、Codex 桌面版和 Node.js 24.5 或更高版本。插件会查找 PATH 中的 Node 和 Codex 自带运行时，也可将 `SKILLS_MANAGER_NODE` 设为 `node.exe` 的绝对路径。预览 GitHub 仓库还需要 PATH 中的 Git。
+
+### 方式一 · 从 GitHub 添加插件市场
+
+1. 在 Codex 的「插件」页面，点击右上角「添加」→「添加插件市场」。
+2. 在「来源」中粘贴 `https://github.com/cxk-lc/codex-skills-manager`。Git 引用和稀疏路径留空，点击「添加插件市场」。
+3. 在插件来源中选择「Codex 技能管理器」（`createinstaller-local`），找到「Codex 技能管理器」并点击安装。
+
+从本地安装切换到 GitHub 时，两个来源使用同一个市场名。若遇到同名来源冲突，先按下文的「卸载旧版并清理市场登记」移除原登记，再添加 GitHub 地址。
+
+### 方式二 · 上传单插件 ZIP
+
+1. 在「插件」页面点击「添加」→「上传插件压缩包」。
+2. 直接选择文件名含 `-Plugin-` 的插件上传包，例如 `Codex-Skills-Manager-Plugin-v0.8.0.zip`。保留 ZIP 原样上传。
+3. 按客户端提示添加插件，确认本机已安装并启用。这个插件使用本地 MCP 服务，需要当前账号和工作区允许此类插件。
+
+上传包的根目录直接包含 `plugin.json`、`mcp.json` 和插件运行文件。文件名含 `-Windows-` 的安装包、GitHub 自动生成的 Source code 压缩包用于其他安装方式。
+
+### 方式三 · Windows 安装脚本或本地目录
+
+1. 将 Windows 安装包（例如 `Codex-Skills-Manager-Windows-v0.8.0.zip`）解压到一个固定目录，确认该目录直接包含 `.agents`、`skills-manager` 和 `install.ps1`。
+2. 在该目录打开 PowerShell，首次安装、升级或换目录重装都运行以下命令。安装脚本从 v0.7.2 起提供。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
@@ -15,7 +35,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 安装脚本优先使用 PATH 中的 `codex.exe`，找不到时会自动查找当前用户安装的 Windows Codex 桌面版自带的 CLI。脚本不会修改 PATH。若旧脚本提示「请先将 Codex CLI 加入 PATH」，请使用修正后的安装包重新解压，再运行上面的命令。
 
-插件使用 Node.js 24，会尝试使用 PATH 上的 Node 或 Codex 自带的运行时。也可把 `SKILLS_MANAGER_NODE` 设为 Node 24 的 `node.exe` 绝对路径。GitHub 安装使用 PATH 上的 Git，SkillHub 和本地文件夹安装可独立使用。
+如需用图形界面安装本地包，可在「添加插件市场」的「来源」中填写解压根目录的完整路径，添加后从该市场安装插件。
 
 ## 旧版插件的卸载和重装（v0.7.1 及以前）
 
@@ -25,7 +45,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 Error: marketplace 'createinstaller-local' is already added from a different source; remove it before adding this source
 ```
 
-**如果准备升级到 v0.7.2 或更高版本**，完全退出 Codex，在新版解压目录运行上面的 `install.ps1` 即可。
+**如果准备通过 Windows 安装包升级到 v0.7.2 或更高版本**，完全退出 Codex，在新版解压目录运行上面的 `install.ps1` 即可。
 
 ### 卸载旧版并清理市场登记
 
@@ -65,9 +85,21 @@ codex plugin add skills-manager@createinstaller-local
 
 ## 源码开发
 
+从仓库根目录安装构建依赖并运行测试。修改运行依赖时，先执行 `node scripts/build-runtime.mjs`，并提交生成的 `skills-manager/server/vendor.mjs` 和 `skills-manager/THIRD-PARTY-NOTICES.txt`。
+
 ```powershell
 npm ci --prefix skills-manager
-node --test "tests/*.test.mjs"
+npm ci --prefix scripts
+node --test "tests/*.test.mjs" scripts/package.test.mjs
 node skills-manager/server/main.mjs --standalone "$((Get-Location).Path)"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
 ```
+
+## 打包
+
+在仓库根目录运行打包命令。脚本会检查依赖构建结果、清单、图标、版本一致性和 ZIP 内文件。上传包遵循 [OpenAI 插件打包指南](https://developers.openai.com/plugins/build/plugins)，校验使用 `scripts/schemas` 中保存的官方 [plugin.json](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json) 和 [mcp.json](https://agent-plugins.org/schemas/1.0.0/mcp.schema.json) 规范。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1
+```
+
+默认在 `dist` 生成 `Codex-Skills-Manager-Plugin.zip`（直接上传）和 `Codex-Skills-Manager-Windows.zip`（解压安装）。使用 `-PluginOutputPath` 和 `-OutputPath` 可分别指定带版本号的文件名。

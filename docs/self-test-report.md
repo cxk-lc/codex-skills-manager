@@ -102,6 +102,12 @@
 - 用 Codex App Server 打开管理面板再卸载，旧版发生 Windows 错误 32，随即安装时发生错误 5。修复启动器后，同一会话中的卸载、重装和再次加载面板均通过。
 - 全部 50 项测试通过。对 0.7.2 的最终 ZIP 再次执行初次安装、卸载、保留旧目录并从新目录安装、读取 MCP 工具，结果通过。
 
+## 2026-12-13 · 0.8.0 插件市场与独立上传包
+
+- `node --test "tests/*.test.mjs" scripts/package.test.mjs` 通过 53 项。在完全排除 node_modules 的独立目录验证了 MCP 服务、安装和卸载。
+- 对单插件 ZIP 校验了 Agent Plugins 1.0 清单、MCP 配置、压缩包路径和运行文件。将 ZIP 解压到隔离目录后用临时本地市场加载，Windows Codex App Server 能读取面板、列出 Skill、切换项目。
+- Windows 安装包通过安装、卸载、保留旧目录后换目录重装和 MCP 工具发现。插件上传服务的账号端实测由用户完成。
+
 ## 2026-12-13 · 普通 PowerShell 自动查找 Codex CLI
 
 - 使用 Windows 系统和用户 PATH 启动 PowerShell，确认找不到 codex.exe，原版 0.7.2 安装脚本在第 24 行中止。桌面版自带的 CLI 为 0.177.1。
