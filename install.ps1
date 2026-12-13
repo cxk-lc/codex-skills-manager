@@ -3,6 +3,25 @@ $marketplace = 'createinstaller-local'
 $pluginId = 'skills-manager@createinstaller-local'
 $source = $PSScriptRoot
 
+function Resolve-CodexCli {
+    $command = Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($command) { return $command.Source }
+
+    # A terminal started outside Codex may not inherit the app's resource directory.
+    try {
+        $apps = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction Stop
+    } catch {
+        $apps = @()
+    }
+    foreach ($app in $apps) {
+        if ($app.PackageFamilyName -ne 'OpenAI.Codex_2p2nqsd0c76g0' -or -not $app.InstallLocation) { continue }
+        $cli = Join-Path $app.InstallLocation 'app\resources\codex.exe'
+        if (Test-Path -LiteralPath $cli -PathType Leaf) { return $cli }
+    }
+    throw '未找到 Codex CLI。请安装或更新 Codex 桌面版，或将 codex.exe 所在目录加入 PATH 后重新打开 PowerShell。'
+}
+
 function Test-SkillManagerSource([string]$Root) {
     $file = Join-Path $Root '.agents\plugins\marketplace.json'
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
@@ -16,13 +35,11 @@ function Test-SkillManagerSource([string]$Root) {
 function Add-SkillManagerSource([string]$Root) {
     # Capture the CLI diagnostic so only a known source collision triggers migration.
     $ErrorActionPreference = 'Continue'
-    $output = & codex.exe plugin marketplace add $Root --json 2>&1
+    $output = & $codexCli plugin marketplace add $Root --json 2>&1
     if ($LASTEXITCODE -ne 0) { throw ($output -join [Environment]::NewLine) }
 }
 
-if (-not (Get-Command codex.exe -ErrorAction SilentlyContinue)) {
-    throw '请先将 Codex CLI 加入 PATH。'
-}
+$codexCli = Resolve-CodexCli
 if (-not (Test-SkillManagerSource $source)) {
     throw '请在完整解压的技能管理器目录中运行安装脚本。'
 }
@@ -45,20 +62,20 @@ try {
         Add-SkillManagerSource $source
     } catch {
         if ($_.Exception.Message -notlike "*marketplace '$marketplace' is already added from a different source*") { throw }
-        $listing = & codex.exe plugin marketplace list --json
+        $listing = & $codexCli plugin marketplace list --json
         if ($LASTEXITCODE -ne 0) { throw '无法读取已登记的插件市场，原来源仍保留。' }
         $existing = @(($listing | ConvertFrom-Json).marketplaces | Where-Object { $_.name -eq $marketplace })
         if ($existing.Count -ne 1 -or -not (Test-SkillManagerSource $existing[0].root)) {
             throw '同名市场包含其他插件或无法核实来源。请在 Codex 插件设置中检查 createinstaller-local。'
         }
         $previousSource = $existing[0].root
-        & codex.exe plugin marketplace remove $marketplace --json | Out-Null
+        & $codexCli plugin marketplace remove $marketplace --json | Out-Null
         if ($LASTEXITCODE -ne 0) { throw '移除旧市场登记失败。' }
         $oldRoot = $previousSource
         Add-SkillManagerSource $source
         $added = $true
     }
-    $result = & codex.exe plugin add $pluginId --json
+    $result = & $codexCli plugin add $pluginId --json
     if ($LASTEXITCODE -ne 0) { throw '安装失败。若原版本仍在运行，请完全退出 Codex 后重试。' }
     $version = ($result | ConvertFrom-Json).version
     Write-Output "已安装 Codex 技能管理器 v$version。请重新启动 Codex。"
@@ -66,7 +83,7 @@ try {
     $failure = $_
     if ($oldRoot) {
         if ($added) {
-            & codex.exe plugin marketplace remove $marketplace --json | Out-Null
+            & $codexCli plugin marketplace remove $marketplace --json | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "安装失败，恢复旧来源时出错。$failure" }
         }
         Add-SkillManagerSource $oldRoot

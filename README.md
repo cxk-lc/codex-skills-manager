@@ -13,7 +13,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 安装完成后重新启动 Codex。若从旧版升级，脚本会在遇到同名来源冲突时核对旧市场，并将技能管理器的登记切换到新目录。
 
-如果终端找不到 `codex`，确认 Codex CLI 可在该终端中调用，或在桌面端的插件设置中添加该本地来源。插件使用 Node.js 24，会尝试使用 PATH 上的 Node 或 Codex 自带的运行时。也可把 `SKILLS_MANAGER_NODE` 设为 Node 24 的 `node.exe` 绝对路径。GitHub 安装使用 PATH 上的 Git，SkillHub 和本地文件夹安装可独立使用。
+安装脚本优先使用 PATH 中的 `codex.exe`，找不到时会自动查找当前用户安装的 Windows Codex 桌面版自带的 CLI。脚本不会修改 PATH。若旧脚本提示「请先将 Codex CLI 加入 PATH」，请使用修正后的安装包重新解压，再运行上面的命令。
+
+插件使用 Node.js 24，会尝试使用 PATH 上的 Node 或 Codex 自带的运行时。也可把 `SKILLS_MANAGER_NODE` 设为 Node 24 的 `node.exe` 绝对路径。GitHub 安装使用 PATH 上的 Git，SkillHub 和本地文件夹安装可独立使用。
 
 ## 旧版插件的卸载和重装（v0.7.1 及以前）
 
