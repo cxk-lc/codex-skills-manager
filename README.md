@@ -5,12 +5,13 @@
 ## 在 Windows Codex 安装
 
 1. 将交付 ZIP 解压到一个固定目录。该目录应直接包含 `.agents` 和 `skills-manager`。
-2. 在该目录打开 PowerShell，运行以下两条命令。
+2. 在该目录打开 PowerShell，首次安装、升级或换目录重装都运行同一条命令。
 
 ```powershell
-codex plugin marketplace add "$((Get-Location).Path)"
-codex plugin add skills-manager@createinstaller-local
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 ```
+
+卸载插件后，Codex 可能保留旧的本地市场登记。换目录重装时，脚本会核对旧来源并更新登记。使用旧版安装包遇到同名来源冲突时，先确认 `createinstaller-local` 只包含技能管理器，然后运行 `codex plugin marketplace remove createinstaller-local`，再按旧版说明从新目录安装。如果出现缓存被占用的提示，先完全退出 Codex，再从外部 PowerShell 安装。
 
 如果终端找不到 `codex`，确认 Codex CLI 可在该终端中调用，或在桌面端的插件设置中添加该本地来源。插件使用 Node.js 24，会尝试使用 PATH 上的 Node 或 Codex 自带的运行时。也可把 `SKILLS_MANAGER_NODE` 设为 Node 24 的 `node.exe` 绝对路径。GitHub 安装使用 PATH 上的 Git，SkillHub 和本地文件夹安装可独立使用。
 

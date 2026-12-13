@@ -27,6 +27,7 @@ try {
     New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($OutputPath)) -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repository '.agents') -Destination $stage -Recurse
     Copy-Item -LiteralPath (Join-Path $repository 'README.md') -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $repository 'install.ps1') -Destination $stage
     $documentation = Join-Path $stage 'docs'
     New-Item -ItemType Directory -Path $documentation | Out-Null
     Copy-Item -LiteralPath (Join-Path $repository 'docs\acceptance-checklist.md') -Destination $documentation
