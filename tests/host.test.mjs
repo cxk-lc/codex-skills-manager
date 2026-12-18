@@ -111,6 +111,56 @@ test('local panel rejects stale links, invalid body, and requests from other ori
   assert.equal(calls, 0);
 });
 
+test('内嵌会话满六小时失效，重建后保留项目且不续期浏览器链接', async t => {
+  const project = await realpath(await temporaryDirectory(t));
+  const calls = [];
+  const server = await startBrowserServer({ dispatch: (action, body, path) => calls.push(path) });
+  t.after(() => server.close());
+  const started = Date.now();
+  t.mock.method(Date, 'now', () => started);
+  const old = await server.openApp(project);
+  const perform = session => server.performAppAction({ session, action: 'uninstall', body: {} });
+  Date.now.mock.mockImplementation(() => started + 6 * 3600000);
+  assert.throws(() => perform(old.session), { panelCode: 'SESSION_EXPIRED' });
+  assert.throws(() => perform(old.session), { panelCode: 'SESSION_NOT_FOUND' });
+  assert.throws(() => perform('invalid'), { panelCode: 'SESSION_INVALID' });
+  assert.deepEqual(calls, []);
+  const next = await server.reconnectApp({ projectPath: project, projectRoot: project });
+  assert.notEqual(next.session, old.session);
+  await perform(next.session);
+  assert.deepEqual(calls, [project]);
+  assert.equal((await fetch(old.url)).status, 410);
+});
+
+test('跨服务和容量淘汰后可以重新建连，不能误用旧凭证或改变原项目根目录', async t => {
+  const dir = await temporaryDirectory(t);
+  const original = await startBrowserServer({});
+  const next = await startBrowserServer({ dispatch: (action, body, path) => path });
+  t.after(() => Promise.all([original.close(), next.close()]));
+  const old = await original.openApp(dir);
+  await original.close();
+  const perform = session => next.performAppAction({ session, action: 'list', body: {} });
+  assert.throws(() => perform(old.session), { panelCode: 'SESSION_NOT_FOUND' });
+  const args = { projectPath: old.projectPath, projectRoot: old.projectPath };
+  const restored = await next.reconnectApp(args);
+  assert.equal(await perform(restored.session), old.projectPath);
+  const browser = await next.open();
+  for (let i = 0; i < 64; i++) await next.reconnectApp({ projectPath: null });
+  assert.throws(() => perform(restored.session), { panelCode: 'SESSION_NOT_FOUND' });
+  assert.equal(await perform((await next.reconnectApp(args)).session), old.projectPath);
+  assert.equal((await fetch(browser.url)).status, 200);
+  const child = join(old.projectPath, 'nested');
+  await mkdir(child);
+  await mkdir(join(old.projectPath, '.git'));
+  const nested = { ...args, projectPath: child };
+  assert.equal((await next.reconnectApp(nested)).projectPath, child);
+  await mkdir(join(child, '.git'));
+  await assert.rejects(next.reconnectApp(nested), { panelCode: 'PROJECT_UNAVAILABLE' });
+  for (const bad of [{}, { projectPath: 'relative' }, { projectPath: join(dir, 'missing') }, { ...args, projectPath: null }]) {
+    await assert.rejects(next.reconnectApp(bad), { panelCode: 'PROJECT_UNAVAILABLE' });
+  }
+});
+
 test('MCP stdio exposes the global sidebar panel and isolates its UI-only actions', async (t) => {
   const temporary = await temporaryDirectory(t);
   const project = join(temporary, 'sample project');
@@ -162,13 +212,15 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
 
   const init = await call('initialize', { protocolVersion: '2025-11-25' });
   assert.equal(init.protocolVersion, '2025-11-25');
-  const { tools: [tool, action] } = await call('tools/list');
+  const { tools: [tool, action, reconnect] } = await call('tools/list');
   assert.equal(tool.name, 'open_skill_manager');
   assert.equal(tool.title, '技能管理器');
   assert.match(tool.icons[0].src, /^data:image\/svg\+xml;base64,/);
   assert.deepEqual(tool._meta['openai/ui'].entrypoints, [{ type: 'global' }]);
   assert.equal(action.name, 'skill_manager_action');
   assert.deepEqual(action._meta.ui.visibility, ['app']);
+  assert.equal(reconnect.name, 'skill_manager_reconnect');
+  assert.deepEqual(reconnect._meta.ui.visibility, ['app']);
   assert.ok(action.inputSchema.properties.action.enum.includes('uninstall'));
   const uri = tool._meta.ui.resourceUri;
   const { resources: [resource] } = await call('resources/list');
@@ -267,7 +319,15 @@ test('MCP stdio exposes the global sidebar panel and isolates its UI-only action
 
   const browserToken = new URL(result.structuredContent.url).pathname.split('/')[1];
   assert.equal((await perform(browserToken, 'list')).ok, false);
-  assert.equal((await perform('a'.repeat(64), 'list')).ok, false);
+  assert.equal((await perform('a'.repeat(64), 'list')).code, 'SESSION_NOT_FOUND');
+  const renew = args => call('tools/call', { name: reconnect.name, arguments: args });
+  const renewed = await renew({ projectPath: project });
+  assert.deepEqual(renewed.structuredContent, { ok: true, data: { projectPath: await realpath(project) } });
+  assert.deepEqual(renewed.content, []);
+  assert.match(renewed._meta.skillManagerSession, /^[a-f0-9]{64}$/);
+  assert.equal((await perform(renewed._meta.skillManagerSession, 'list')).data.projectPath, await realpath(project));
+  assert.equal((await perform(renewed._meta.skillManagerSession, 'install', { token: 'stale' })).code, 'PREVIEW_EXPIRED');
+  assert.equal((await renew({ projectPath: 'relative' })).structuredContent.code, 'PROJECT_UNAVAILABLE');
   assert.equal((await perform(personalApp, 'unknown')).ok, false);
   const nativeUrl = new URL('/' + personalApp + '/', result.structuredContent.url);
   assert.equal((await fetch(nativeUrl)).status, 410);

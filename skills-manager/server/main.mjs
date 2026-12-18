@@ -6,9 +6,12 @@ import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import appPackage from '../package.json' with { type: 'json' };
+import { createManager, resolveProject } from './manager.mjs';
+import { samePath } from './state.mjs';
 
 const toolName = 'open_skill_manager';
 const panelActionName = 'skill_manager_action';
+const reconnectName = 'skill_manager_reconnect';
 const widgetUri = 'ui://skills-manager/panel.html';
 const widgetMime = 'text/html;profile=mcp-app';
 const loopbackHost = '127.0.0.1';
@@ -63,8 +66,23 @@ const panelAction = {
   _meta: { ui: { visibility: ['app'] } },
 };
 
-function httpError(statusCode, message) {
-  return Object.assign(new Error(message), { statusCode });
+const reconnectTool = {
+  name: reconnectName,
+  description: '为当前内嵌面板重新建立会话，校验原项目目录。',
+  inputSchema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['projectPath'],
+    properties: {
+      projectPath: { type: ['string', 'null'] },
+      projectRoot: { type: 'string' },
+    },
+  },
+  _meta: { ui: { visibility: ['app'] } },
+};
+
+function httpError(statusCode, message, panelCode) {
+  return Object.assign(new Error(message), { statusCode, panelCode });
 }
 
 function writeResponse(res, status, type, body) {
@@ -166,7 +184,8 @@ export async function startBrowserServer(manager, {
     const session = sessions.get(token);
     if (!session || session.expiresAt <= Date.now()) {
       sessions.delete(token);
-      throw httpError(410, '面板会话已过期，请重新打开技能管理器。');
+      throw httpError(410, '面板会话已过期，请重新打开技能管理器。',
+        session ? 'SESSION_EXPIRED' : 'SESSION_NOT_FOUND');
     }
     return session;
   }
@@ -250,9 +269,27 @@ export async function startBrowserServer(manager, {
       const session = createSession(appSessions, project);
       return { url, projectPath: project, session };
     },
+    // Only the host's app-only MCP tool may create a replacement. Never renew an HTTP link.
+    async reconnectApp(args) {
+      if (!args || typeof args !== 'object' || Array.isArray(args)
+          || Object.keys(args).some(key => !['projectPath', 'projectRoot'].includes(key))
+          || (args.projectPath !== null && (typeof args.projectPath !== 'string' || !isAbsolute(args.projectPath)))
+          || (args.projectRoot !== undefined && (typeof args.projectRoot !== 'string' || !isAbsolute(args.projectRoot)))) {
+        throw httpError(400, '请重新选择有效的项目目录。', 'PROJECT_UNAVAILABLE');
+      }
+      const project = await resolveProject(args.projectPath).catch(() => null);
+      if (!project || (args.projectRoot && (!project.root || !samePath(project.root, args.projectRoot)
+          || !samePath(project.working, args.projectPath)))) {
+        throw httpError(400, '原项目目录不可用或已变更，请重新选择项目。', 'PROJECT_UNAVAILABLE');
+      }
+      if (closing) throw httpError(503, '技能管理服务正在关闭。', 'SERVICE_UNAVAILABLE');
+      return { projectPath: project.working, session: createSession(appSessions, project.working) };
+    },
     performAppAction({ session: token, action, body }) {
-      if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) || !panelActions.includes(action)
-          || !body || typeof body !== 'object' || Array.isArray(body)) {
+      if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) {
+        throw httpError(400, '面板请求无效。', 'SESSION_INVALID');
+      }
+      if (!panelActions.includes(action) || !body || typeof body !== 'object' || Array.isArray(body)) {
         throw httpError(400, '面板请求无效。');
       }
       if (Buffer.byteLength(JSON.stringify(body)) > maximumRequestBytes) {
@@ -301,7 +338,7 @@ async function handleMcp(method, params, browser) {
     case 'ping':
       return {};
     case 'tools/list':
-      return { tools: [tool, panelAction] };
+      return { tools: [tool, panelAction, reconnectTool] };
     case 'resources/list':
       return { resources: [widget] };
     case 'resources/templates/list':
@@ -310,12 +347,19 @@ async function handleMcp(method, params, browser) {
       if (params.uri !== widgetUri) throw httpError(-32002, 'Resource not found.');
       return { contents: [{ ...widget, text: await readPanelResource(), _meta: { ui: { prefersBorder: false } } }] };
     case 'tools/call': {
-      if (params.name === panelActionName) {
+      if (params.name === panelActionName || params.name === reconnectName) {
         try {
+          if (params.name === reconnectName) {
+            const { session, projectPath } = await browser.reconnectApp(params.arguments);
+            return {
+              content: [], structuredContent: { ok: true, data: { projectPath } },
+              _meta: { skillManagerSession: session },
+            };
+          }
           const data = await browser.performAppAction(params.arguments ?? {});
           return { content: [], structuredContent: { ok: true, data: data ?? null } };
         } catch (error) {
-          return { content: [], structuredContent: { ok: false, error: error.message || '操作失败。' } };
+          return { content: [], structuredContent: { ok: false, code: error.panelCode, error: error.message || '操作失败。' } };
         }
       }
       if (params.name !== toolName) throw httpError(-32602, 'Unknown tool.');
@@ -373,7 +417,6 @@ async function main() {
   if (extra.length || (mode && mode !== '--standalone')) {
     throw new Error('用法：node server/main.mjs [--standalone [项目的绝对目录]]');
   }
-  const { createManager } = await import('./manager.mjs');
   const browser = await startBrowserServer(await createManager());
   for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
     process.once(signal, async () => {

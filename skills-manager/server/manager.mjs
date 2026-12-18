@@ -65,7 +65,7 @@ async function removeUninstallArtifacts(folder, parent) {
   await fs.rm(folder, { recursive: true, force: true, maxRetries: 2 });
 }
 
-async function resolveProject(requested) {
+export async function resolveProject(requested) {
   if (!requested) return { root: null, working: null };
   if (!path.isAbsolute(requested)) throw new Error('请输入当前项目的绝对路径。');
   const working = await fs.realpath(requested);
@@ -372,7 +372,7 @@ export function createManager({
   function take(token, project, type, id) {
     const session = sessions.get(token);
     if (!session || session.key !== project.root || session.type !== type || session.id !== id) {
-      throw new Error('预览已失效，请重新获取。');
+      throw Object.assign(new Error('预览已失效，请重新获取。'), { panelCode: 'PREVIEW_EXPIRED' });
     }
     return session;
   }
