@@ -17,14 +17,14 @@
 ### 方式二 · 上传单插件 ZIP
 
 1. 在「插件」页面点击「添加」→「上传插件压缩包」。
-2. 直接选择文件名含 `-Plugin-` 的插件上传包，例如 `Codex-Skills-Manager-Plugin-v0.8.0.zip`。保留 ZIP 原样上传。
+2. 直接选择文件名含 `-Plugin-` 的插件上传包，例如 `Codex-Skills-Manager-Plugin-v0.9.0.zip`。保留 ZIP 原样上传。
 3. 按客户端提示添加插件，确认本机已安装并启用。这个插件使用本地 MCP 服务，需要当前账号和工作区允许此类插件。
 
 上传包的根目录直接包含 `plugin.json`、`mcp.json` 和插件运行文件。文件名含 `-Windows-` 的安装包、GitHub 自动生成的 Source code 压缩包用于其他安装方式。
 
 ### 方式三 · Windows 安装脚本或本地目录
 
-1. 将 Windows 安装包（例如 `Codex-Skills-Manager-Windows-v0.8.0.zip`）解压到一个固定目录，确认该目录直接包含 `.agents`、`skills-manager` 和 `install.ps1`。
+1. 将 Windows 安装包（例如 `Codex-Skills-Manager-Windows-v0.9.0.zip`）解压到一个固定目录，确认该目录直接包含 `.agents`、`skills-manager` 和 `install.ps1`。
 2. 在该目录打开 PowerShell，首次安装、升级或换目录重装都运行以下命令。安装脚本从 v0.7.2 起提供。
 
 ```powershell
@@ -82,6 +82,12 @@ codex plugin add skills-manager@createinstaller-local
 - **卸载**可在个人或项目 Skill 的「详情」中操作。确认安装目录后，可以使用默认备份文件夹、自选备份文件夹，或取消备份并删除安装文件。
 
 个人目录默认使用 `CODEX_HOME/skills`。项目 Skill 放在项目的 `.agents/skills`，安装来源与版本记录保存在本机 `CODEX_HOME/skills-manager/installs.json`。
+
+## 侧栏面板自动重连
+
+从 v0.9.0 起，内嵌面板在下次操作时自动恢复失效的会话，并核对原项目。只要 Codex 仍可调用插件，通常无需关闭面板。服务暂时不可用时最多尝试三次，随后可点击「重新连接」。如果原项目已移动或所属 Git 仓库已变更，请重新选择项目。
+
+安装或更新的预览失效后会自动重新获取，请核对内容后再次确认。重连后卸载也需要再次确认。写入结果未知时请先核对列表。独立浏览器链接仍需在过期后从 Codex 重新获取。
 
 ## 源码开发
 

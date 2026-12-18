@@ -48,5 +48,10 @@ test('两种 ZIP 独立打包，插件根目录干净且离线可启动', async 
     env: { ...process.env, NODE_PATH: '', CODEX_HOME: join(root, 'codex'), USERPROFILE: root, HOME: root },
   });
   assert.equal(probe.status, 0, probe.stderr);
-  assert.ok(JSON.parse(probe.stdout).result.tools.some(tool => tool.name === 'open_skill_manager'));
+  const { tools } = JSON.parse(probe.stdout).result;
+  assert.ok(tools.some(tool => tool.name === 'open_skill_manager'));
+  assert.deepEqual(tools.find(tool => tool.name === 'skill_manager_reconnect')._meta.ui.visibility, ['app']);
+  const runtime = JSON.parse(Buffer.from(upload['package.json']).toString());
+  assert.equal(runtime.version, manifest.version);
+  assert.ok(Buffer.from(upload['ui/native-bridge.js']).toString().includes("version: '" + runtime.version + "'"));
 });

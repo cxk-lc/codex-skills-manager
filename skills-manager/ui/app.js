@@ -77,9 +77,59 @@ let projectBusy = false;
 let detailItem;
 let uninstallWriting = false;
 let uninstallPicking = false;
+let connectionError;
+
+if (nativeBridge) {
+  const notice = byId('connection');
+  const button = byId('reconnect');
+  // A modal makes the rest of the page inert. Keep the recovery action inside it.
+  function placeNotice() {
+    const dialog = document.querySelector('dialog[open]');
+    if (dialog) dialog.querySelector('.overlay-head').after(notice);
+    else byId('notification').before(notice);
+    button.textContent = connectionError?.code === 'PROJECT_UNAVAILABLE' && !dialog ? '选择项目' : '重新连接';
+  }
+  const placement = new MutationObserver(placeNotice);
+  for (const dialog of document.querySelectorAll('dialog')) {
+    placement.observe(dialog, { attributes: true, attributeFilter: ['open'] });
+  }
+  nativeBridge.onConnectionChange((state, error) => {
+    connectionError = error;
+    const failed = state === 'failed';
+    button.hidden = !failed;
+    notice.hidden = !failed && state !== 'waiting';
+    notice.dataset.kind = failed ? 'error' : 'progress';
+    byId('connection-text').textContent = !failed ? '正在重新连接技能管理服务，请稍候…'
+      : error.code === 'PROJECT_UNAVAILABLE' ? error.message
+        : '暂时无法连接技能管理服务，请重试。若仍无法连接，请从 Codex 重新打开管理器。';
+    placeNotice();
+  });
+  button.addEventListener('click', async () => {
+    if (connectionError?.code === 'PROJECT_UNAVAILABLE' && !notice.closest('dialog')) {
+      openProjectDialog();
+      return;
+    }
+    button.disabled = true;
+    try {
+      await nativeBridge.reconnect();
+      await refreshInventory();
+    } catch (error) {
+      if (!connectionError) notify(describeError(error), 'error');
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
 
 async function api(action, payload = {}) {
-  if (nativeBridge) return nativeBridge.call(action, payload);
+  if (nativeBridge) {
+    try {
+      return await nativeBridge.call(action, payload);
+    } catch (error) {
+      if (error.code === 'RESULT_UNKNOWN' || error.code === 'CONFIRM_UNINSTALL') await refreshInventory();
+      throw error;
+    }
+  }
   const response = await fetch(new URL('api/' + action, location.href), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -108,6 +158,7 @@ function notify(message, kind = 'success') {
 }
 
 function describeError(error) {
+  if (error === connectionError) return '';
   if (error instanceof TypeError) return '无法连接到本地服务。请从 Codex 重新打开技能管理器。';
   return String(error?.message ?? error);
 }
@@ -318,11 +369,11 @@ async function searchSources(kind, query, page) {
   renderSearch();
 }
 
-async function previewSource(source, repositoryName = '') {
+async function previewSource(source, repositoryName = '', previousSelection) {
   clearInstallPreview();
   const data = await api('preview', { source });
   if (!data.candidates.length) throw new Error('此来源没有可安装的 Skill。');
-  installPreview = data;
+  installPreview = { ...data, source, repositoryName };
   const list = byId('candidate-list');
   for (const candidate of data.candidates) {
     const label = document.createElement('label');
@@ -331,7 +382,7 @@ async function previewSource(source, repositoryName = '') {
     checkbox.type = 'checkbox';
     checkbox.name = 'candidate';
     checkbox.value = candidate.key;
-    checkbox.checked = data.candidates.length === 1;
+    checkbox.checked = previousSelection ? previousSelection.get(candidate.key) === candidate.name : data.candidates.length === 1;
     label.append(checkbox, skillPreviewText(candidate));
     list.append(label);
   }
@@ -400,9 +451,18 @@ async function refreshInventory() {
     if (request !== inventoryRequest) return;
     inventory = { ...data, loading: false, error: null };
     reflectProject(data.projectPath, false);
+    if (nativeBridge && detailsDialog.open) {
+      const latest = data.items.find(item => item.id === detailItem.id);
+      if (!latest || latest.path !== detailItem.path || (detailsDialog.hasAttribute('data-uninstall') && !latest.uninstallable)) {
+        closeOverlay(detailsDialog);
+        notify('原技能已变更，请在列表中重新选择。', 'error');
+      } else {
+        reflectSkillDetails(latest);
+      }
+    }
   } catch (error) {
     if (request !== inventoryRequest) return;
-    inventory.error = describeError(error);
+    inventory.error = error === connectionError ? '请恢复连接后再读取技能列表。' : describeError(error);
     inventory.loading = false;
     reflectProject(inventory.projectPath, false);
   } finally {
@@ -413,7 +473,7 @@ async function refreshInventory() {
   }
 }
 
-function openSkillDetails(item) {
+function reflectSkillDetails(item) {
   detailItem = item;
   byId('skill-details-name').textContent = item.name;
   byId('skill-detail-intro').hidden = !item.description;
@@ -429,6 +489,10 @@ function openSkillDetails(item) {
   byId('skill-detail-origin').textContent = item.source?.input || '未记录';
   setMessage(byId('skill-detail-readonly'), item.writable ? '' : item.error || '由系统或插件维护');
   byId('skill-detail-footer').hidden = !item.uninstallable;
+}
+
+function openSkillDetails(item) {
+  reflectSkillDetails(item);
   showUninstallConfirmation(false);
   detailsDialog.showModal();
   detailsDialog.querySelector('.overlay-body').scrollTop = 0;
@@ -586,7 +650,7 @@ function filterInventory() {
   if (inventory.error) {
     byId('inventory-state-title').textContent = '无法读取技能列表';
     byId('inventory-state-description').textContent = inventory.error;
-    if (visible) notify(inventory.error, 'error');
+    if (visible && !connectionError) notify(inventory.error, 'error');
   } else if (inventory.loading) {
     byId('inventory-state-title').textContent = '正在读取技能列表';
     byId('inventory-state-description').textContent = '正在检查此电脑上的 Skill。';
@@ -662,7 +726,7 @@ async function checkUpdate(source) {
   try {
     const data = await api('checkUpdate', { id: item.id, ...(source && { source }) });
     if (!isCurrent()) return;
-    updatePreview = data;
+    updatePreview = { ...data, source };
     if (data.changed) {
       availableUpdates.set(item.id, {
         version: item.version,
@@ -753,7 +817,17 @@ installForm.addEventListener('submit', (event) => {
   if (sourceBusy || !installPreview || !keys.length) return;
   installWriting = true;
   withSourceRequest(async () => {
-    const data = await api('install', { token: installPreview.token, keys, scope: form.get('scope'), status: form.get('status') });
+    let data;
+    try {
+      data = await api('install', { token: installPreview.token, keys, scope: form.get('scope'), status: form.get('status') });
+    } catch (error) {
+      if (error.code !== 'PREVIEW_EXPIRED') throw error;
+      const { source, repositoryName, candidates } = installPreview;
+      const selected = new Map(candidates.filter(item => keys.includes(item.key)).map(item => [item.key, item.name]));
+      await previewSource(source, repositoryName, selected);
+      setMessage(installError, '原预览已失效，已重新获取。请核对内容并再次确认安装。');
+      return;
+    }
     notify('已安装 ' + (data.items?.length ?? keys.length) + ' 个 Skill。已打开的对话可能需要重开后才能识别。');
     clearInstallPreview();
     clearSearch();
@@ -927,7 +1001,13 @@ updateConfirm.addEventListener('click', async () => {
     notify(action + item.name + '（' + versionLabel(item.version, item.revision) + '）。');
     await refreshInventory();
   } catch (error) {
-    if (updateDialog.open) setMessage(updateError, describeError(error));
+    if (error.code === 'PREVIEW_EXPIRED' && updateDialog.open) {
+      const { source } = updatePreview;
+      updatePreview = undefined;
+      await checkUpdate(source);
+      if (!updatePreview && source) updateForm.hidden = false;
+      if (updatePreview?.token) setMessage(updateError, '原预览已失效，已重新检查。请核对内容并再次确认。');
+    } else if (updateDialog.open) setMessage(updateError, describeError(error));
     else notify(describeError(error), 'error');
   } finally {
     updateWriting = false;

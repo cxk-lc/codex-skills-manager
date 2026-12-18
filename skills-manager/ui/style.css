@@ -160,6 +160,9 @@ button, input, select, summary { -webkit-tap-highlight-color: transparent; }
   overflow-wrap: anywhere;
 }
 .notice[data-kind="error"] { color: var(--error); background: var(--errorBg); border-color: var(--errorBorder); }
+#connection { flex: none; }
+#reconnect { flex: none; white-space: nowrap; }
+.overlay #connection { margin: 10px var(--overlay-gutter) 0; }
 #dismiss-notification { border: 0; background: transparent; color: inherit; font-size: 13px; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
 #dismiss-notification:hover { text-decoration: underline; }
 
