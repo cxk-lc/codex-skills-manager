@@ -3,10 +3,61 @@ $marketplace = 'createinstaller-local'
 $pluginId = 'skills-manager@createinstaller-local'
 $source = $PSScriptRoot
 
+function Test-CodexCli([string]$File) {
+    # Windows PowerShell treats redirected native warnings as errors under Stop.
+    $ErrorActionPreference = 'Continue'
+    try {
+        $version = & $File --version 2>$null
+        return ($LASTEXITCODE -eq 0 -and ($version -join ' ') -match '^codex(?:-cli)?\s')
+    } catch {
+        return $false
+    }
+}
+
+function Get-CodexCliHash([string]$File) {
+    # Get-FileHash may be unavailable in a minimal Windows PowerShell session.
+    # Use the Windows provider instead of hashing large binaries in managed code on .NET Framework.
+    $sha = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        [Security.Cryptography.SHA256Cng]::new()
+    } else {
+        [Security.Cryptography.SHA256]::Create()
+    }
+    try {
+        $stream = [IO.File]::OpenRead($File)
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)) }
+        finally { $stream.Dispose() }
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Find-CodexDesktopCopy([System.IO.FileInfo]$Bundled) {
+    if (-not $env:LOCALAPPDATA) { return }
+    $bin = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin'
+    $reference = $null
+    foreach ($folder in Get-ChildItem -LiteralPath $bin -Directory -ErrorAction SilentlyContinue) {
+        $file = Get-Item -LiteralPath (Join-Path $folder.FullName 'codex.exe') -ErrorAction SilentlyContinue
+        if (-not $file -or $file.PSIsContainer -or $file.Length -ne $Bundled.Length) { continue }
+        # Never run a cached executable until it matches the installed desktop package.
+        try {
+            if (-not $reference) {
+                $reference = Get-CodexCliHash $Bundled.FullName
+            }
+            $hash = Get-CodexCliHash $file.FullName
+        } catch {
+            continue
+        }
+        if ($reference -and $hash -eq $reference -and (Test-CodexCli $file.FullName)) {
+            return $file.FullName
+        }
+    }
+}
+
 function Resolve-CodexCli {
-    $command = Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($command) { return $command.Source }
+    $commands = Get-Command codex.exe -CommandType Application -All -ErrorAction SilentlyContinue
+    foreach ($command in $commands) {
+        if (Test-CodexCli $command.Source) { return $command.Source }
+    }
 
     # A terminal started outside Codex may not inherit the app's resource directory.
     try {
@@ -16,10 +67,13 @@ function Resolve-CodexCli {
     }
     foreach ($app in $apps) {
         if ($app.PackageFamilyName -ne 'OpenAI.Codex_2p2nqsd0c76g0' -or -not $app.InstallLocation) { continue }
-        $cli = Join-Path $app.InstallLocation 'app\resources\codex.exe'
-        if (Test-Path -LiteralPath $cli -PathType Leaf) { return $cli }
+        $cli = Get-Item -LiteralPath (Join-Path $app.InstallLocation 'app\resources\codex.exe') -ErrorAction SilentlyContinue
+        if (-not $cli -or $cli.PSIsContainer) { continue }
+        if (Test-CodexCli $cli.FullName) { return $cli.FullName }
+        $copy = Find-CodexDesktopCopy $cli
+        if ($copy) { return $copy }
     }
-    throw '未找到 Codex CLI。请安装或更新 Codex 桌面版，或将 codex.exe 所在目录加入 PATH 后重新打开 PowerShell。'
+    throw '未找到可运行的 Codex CLI。请启动或更新 Codex 桌面版，或将可用的 codex.exe 所在目录加入 PATH 后重新打开 PowerShell。'
 }
 
 function Test-SkillManagerSource([string]$Root) {

@@ -33,7 +33,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 
 安装完成后重新启动 Codex。若从旧版升级，脚本会在遇到同名来源冲突时核对旧市场，并将技能管理器的登记切换到新目录。
 
-安装脚本优先使用 PATH 中的 `codex.exe`，找不到时会自动查找当前用户安装的 Windows Codex 桌面版自带的 CLI。脚本不会修改 PATH。若旧脚本提示「请先将 Codex CLI 加入 PATH」，请使用修正后的安装包重新解压，再运行上面的命令。
+安装脚本优先使用 PATH 中能运行的 `codex.exe`，其次尝试 Windows Codex 桌面版自带的 CLI。如果 Windows 拒绝直接启动桌面应用包内的 CLI，脚本会查找 Codex 在本机保存的副本，确认其 SHA-256 与当前桌面版一致后再运行。脚本不会修改 PATH。若提示「未找到可运行的 Codex CLI」，请启动或更新 Codex 桌面版后重试，也可以将可用的 `codex.exe` 所在目录加入 PATH 后重新打开 PowerShell。
 
 如需用图形界面安装本地包，可在「添加插件市场」的「来源」中填写解压根目录的完整路径，添加后从该市场安装插件。
 

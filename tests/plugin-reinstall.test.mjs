@@ -42,6 +42,45 @@ test('Windows 安装器在 PATH 和桌面版都没有 CLI 时给出修复提示'
   assert.match(result.stderr, /codex\.exe.*PATH/);
 });
 
+test('Windows 安装器只探测与桌面包内容一致的副本，跳过同大小的其他版本', { skip: !windows }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'skill-cli-copy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bundle = join(root, 'app', 'resources');
+  const cache = join(root, 'OpenAI', 'Codex', 'bin', '测试目录');
+  for (const folder of [bundle, cache]) await mkdir(folder, { recursive: true });
+  await writeFile(join(bundle, 'codex.exe'), 'desktop-v2');
+  await writeFile(join(cache, 'codex.exe'), 'desktop-v1');
+  const result = spawnSync('powershell.exe', [...powershell, '-Command', String.raw`
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    ${withoutCliPath}
+    function Get-AppxPackage {}
+    # Load the resolver without touching any real marketplace.
+    try { . .\install.ps1 } catch { if ($_.Exception.Message -notmatch 'Codex CLI') { throw } }
+    function Get-AppxPackage {
+        [pscustomobject]@{ PackageFamilyName = 'OpenAI.Codex_2p2nqsd0c76g0'; InstallLocation = $env:LOCALAPPDATA }
+    }
+    $probes = [Collections.Generic.List[string]]::new()
+    $cached = Join-Path $env:LOCALAPPDATA 'OpenAI\Codex\bin\测试目录\codex.exe'
+    $bundledCli = Join-Path $env:LOCALAPPDATA 'app\resources\codex.exe'
+    function Test-CodexCli([string]$File) {
+        $probes.Add($File)
+        return $File -eq $cached
+    }
+    try { Resolve-CodexCli; throw 'Accepted stale copy' }
+    catch { if ($_.Exception.Message -notmatch 'Codex CLI') { throw } }
+    if ($probes.Count -ne 1 -or $probes[0] -ne $bundledCli) { throw 'Probed stale copy' }
+    Copy-Item -LiteralPath $bundledCli -Destination $cached -Force
+    if ((Resolve-CodexCli) -ne $cached) { throw 'Matching copy not selected' }
+    if ($probes.Count -ne 3 -or $probes[2] -ne $cached) { throw 'Matching copy not probed' }
+    Write-Output 'verified'
+  `], {
+    cwd: repository, env: { ...process.env, CODEX_HOME: root, USERPROFILE: root, HOME: root, LOCALAPPDATA: root },
+    windowsHide: true, encoding: 'utf8', timeout: 20000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'verified');
+});
+
 test('Windows 卸载后可以从新目录重装，独立保留其他插件市场', { skip: !codex, timeout: 90000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'skill-marketplace-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));

@@ -20,7 +20,7 @@
 - 回环界面使用随机会话凭证、来源校验和隔离的项目上下文。预览内容来自只读探测，安装写入固定 Skill 目录。解包拒绝逃逸路径和符号链接，复制和归档内容不执行。
 - 本地注册使用 repo-local marketplace。自测使用隔离的 CODEX_HOME 和测试项目，避免测试安装影响个人 Skill。
 - 启动器加载后将 PowerShell 和子进程的工作目录切换到 PowerShell 安装目录，防止 Windows 在插件使用中锁定待移除的版本缓存。
-- Windows 安装包的 install.ps1 优先从 PATH 解析 codex.exe，找不到时通过 Get-AppxPackage 查询当前用户的 Codex 桌面版，核对包系列名并检查内置 CLI 文件。安装、迁移与恢复登记共用同一可执行文件路径。
+- Windows 安装包的 install.ps1 先用 `--version` 检查 PATH 中的 codex.exe，找不到可运行的版本时通过 Get-AppxPackage 核对当前用户的 Codex 桌面版包系列名，尝试内置 CLI。若内置 CLI 无法启动，仅在当前用户的 OpenAI/Codex/bin 版本目录中查找与安装包内文件大小和 SHA-256 均相同的副本，验证可运行后使用。安装、迁移与恢复登记共用同一可执行文件路径。
 - 安装器在出现同名异源冲突时核对原有市场清单，限定为仅包含技能管理器的本地来源，再使用 Codex CLI 迁移登记。迁移中断时尝试恢复旧登记。
 
 ## 界面实现
