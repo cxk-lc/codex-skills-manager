@@ -10,6 +10,8 @@ test('交接记录接受摘要标签、项目相对路径及 HTTPS 链接', asyn
   assert.equal(readHandoffDraft('演练模式\r\n' + text.replaceAll('\n', '\r\n')), text);
   const current = await readFile(new URL('../docs/handoff-record.md', import.meta.url), 'utf8');
   assert.equal(readHandoffDraft(current), current.replace(/\r\n/g, '\n').trimEnd() + '\n');
+  const deferred = await readFile(new URL('../docs/browser-session-recovery.md', import.meta.url), 'utf8');
+  assert.doesNotThrow(() => readHandoffDraft(frontmatter + deferred));
 });
 
 test('交接记录拒绝 Windows、UNC、Unix 本机绝对路径和 file 链接', () => {
